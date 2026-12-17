@@ -125,3 +125,16 @@ curl -X POST "$NEXPLAY_GATEWAY_URL/api/admin/providers/PROVIDER_ID/revoke" \
 Approval enables the provider token. Revocation immediately disables authentication and removes the provider from public discovery and scheduling. The public inventory returns only approved, non-revoked providers and exposes a coarse region rather than a host address.
 
 Apply migration 0006 after migrations 0001–0005. Existing administrator-created providers remain approved for backwards compatibility. Do not deploy the updated Worker until all six migrations have been applied.
+
+### Provider availability and draining
+
+A provider can stop receiving new sessions without shutting down its node. Use the provider token to set availability:
+
+```sh
+curl -X POST "$NEXPLAY_GATEWAY_URL/api/agents/v1/provider/availability" \\
+  -H "Authorization: Bearer $NEXPLAY_AGENT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"agent_id":"'$NEXPLAY_AGENT_ID'","accepting_sessions":false}'
+```
+
+Set `accepting_sessions` to `true` to resume. Draining nodes remain visible to the public inventory but are excluded from new session scheduling. This does not terminate an existing session. The public provider inventory exposes only the coarse region, advertised hardware metadata, online state, and whether the provider accepts new sessions.
