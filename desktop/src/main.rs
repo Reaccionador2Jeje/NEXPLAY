@@ -271,11 +271,11 @@ impl eframe::App for NexplayApp {
 
         egui::SidePanel::left("navigation")
             .exact_width(220.0)
-            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(egui::Color32::from_rgb(17, 21, 31)).inner_margin(16.0))
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(17, 21, 31)).inner_margin(16.0))
             .show(ctx, |ui| self.sidebar(ui));
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::from_rgb(13, 17, 26)).inner_margin(24.0))
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(13, 17, 26)).inner_margin(24.0))
             .show(ctx, |ui| {
                 if self.busy {
                     ui.horizontal(|ui| {
