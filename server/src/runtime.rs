@@ -1,0 +1,4 @@
+use serde::Serialize; use std::{path::Path,process::Command};
+#[derive(Serialize)] pub struct RuntimeStatus { pub os:String,pub steam_installed:bool,pub heroic_installed:bool,pub sunshine_installed:bool,pub gpu_device_present:bool,pub nvidia_smi_available:bool }
+fn exists(c:&str)->bool{Command::new("sh").arg("-lc").arg(format!("command -v {} >/dev/null 2>&1",c)).status().map(|s|s.success()).unwrap_or(false)}
+pub fn inspect()->RuntimeStatus{RuntimeStatus{os:std::env::consts::OS.into(),steam_installed:Path::new("/var/lib/flatpak/app/com.valvesoftware.Steam").exists()||exists("steam"),heroic_installed:Path::new("/var/lib/flatpak/app/com.heroicgameslauncher.hgl").exists()||exists("heroic"),sunshine_installed:exists("sunshine")||Path::new("/var/lib/flatpak/app/dev.lizardbyte.sunshine").exists(),gpu_device_present:Path::new("/dev/dri").exists(),nvidia_smi_available:exists("nvidia-smi")}}
