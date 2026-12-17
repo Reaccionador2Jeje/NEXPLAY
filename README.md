@@ -89,6 +89,21 @@ Cloudflare Workers is the public API/authentication gateway; D1 holds provider m
 
 Tigris is object storage, not a game host. NEXPLAY still needs GPU-capable Linux machines, supported drivers, adequate network bandwidth and a secure streaming path. NELRoot is open-source runtime software, not a free cloud provider: community providers supply the physical hardware. The current NELRoot service runtime does not yet publish guest networking or pass through gaming GPUs/devices, so this integration is an experimental execution backend rather than a playable cloud-gaming stack. Session orchestration currently provisions and stops NELRoot instances only: it does not yet launch the selected game, reserve GPU capacity, create user isolation, or establish a Sunshine streaming connection.
 
+## Android and desktop clients
+
+The first Android client is a native Kotlin diagnostics app. It connects to an HTTPS NEXPLAY Worker URL and can check `/healthz` and discover public providers through `/api/providers`. It does not request administrator credentials, launch games, or display a game stream yet.
+
+Build the Android debug APK locally with Gradle 8.10.2 and JDK 17:
+
+```sh
+cd android
+gradle --no-daemon :app:assembleDebug
+```
+
+The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. The **Client builds** workflow builds this APK and desktop CLI artifacts for Linux x86_64 and Windows x86_64. The existing tagged **Release** workflow publishes Linux server, agent and CLI archives for x86_64 and ARM64.
+
+The Rust CLI is the current desktop control client. The Android app is a diagnostics client only; neither client provides video decoding or game streaming in this release.
+
 ## Install gaming host components
 
 ```sh
