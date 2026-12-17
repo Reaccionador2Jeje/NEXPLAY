@@ -41,21 +41,19 @@ cargo build --release -p nexplay-agent
 export NEXPLAY_GATEWAY_URL='https://your-worker.example.workers.dev/'
 export NEXPLAY_AGENT_ID='copi-host-01'
 export NEXPLAY_AGENT_TOKEN='use-a-random-secret-of-at-least-32-characters'
-export NEXPLAY_INCUS_IMAGE='images:debian/13'
-export NEXPLAY_INCUS_PROFILE='default'
+export NEXPLAY_NELROOT_IMAGE='ubuntu-24.04'
+export NEXPLAY_NELROOT_MANIFEST='/etc/nexplay/provider-service.toml'
 
 ./target/release/nexplay-agent
 ```
 
 For local protocol development only, the agent permits plain HTTP when the gateway host is localhost or a loopback IP. Production endpoints must use HTTPS. Run the agent as an unprivileged host user (NELRoot rejects host UID 0). The image name must already exist in that user’s NELRoot catalog. Store the agent token in a protected environment file or secret manager; do not commit it.
 
-Optional `NEXPLAY_POLL_INTERVAL_SECS` accepts 2–60 seconds and defaults to 5. The gateway must authenticate each agent token, bind it to one agent ID, queue commands, and implement the protocol above. **The Cloudflare Worker and D1 command queue are not implemented yet**, so the agent cannot connect to a production gateway at this stage.
+Optional `NEXPLAY_POLL_INTERVAL_SECS` accepts 2–60 seconds and defaults to 5. The Worker provider-discovery API is implemented in `worker/`. The durable command queue is not implemented yet; the agent currently receives an empty queue (HTTP 204).
 
-## Incus host setup
+## Optional legacy Incus fallback
 
-Install and initialize Incus on a Linux host using the official Incus documentation. Keep the Incus Unix socket local to the host. Run the agent under a dedicated OS account with only the Incus permissions it needs.
-
-The server-side adapter is also available for local development. Configure a trusted image alias and profile:
+The local server retains a legacy Incus adapter for development and compatibility. It is not used by the NEXPLAY Node Agent, which now uses NELRoot directly. Keep the Incus Unix socket local to the host. Configure a trusted image alias and profile only if you intentionally use the legacy local endpoints.
 
 ```sh
 export NEXPLAY_API_TOKEN='replace-with-a-long-random-secret'
@@ -81,9 +79,13 @@ Infrastructure endpoints always require `Authorization: Bearer $NEXPLAY_API_TOKE
   - Epic via Heroic: `{"game":"game-slug","launcher":"epic"}` (installed Heroic launch slug)
 - `DELETE /api/v1/sessions/{id}` stops the tracked launcher process.
 
-## Cloud architecture
+## Provider discovery (Cloudflare Worker + D1)
 
-Cloudflare Workers is intended to become the public API/authentication gateway; D1 will hold durable account, host and command-queue metadata; Tigris will store user-owned configuration and platform artifacts. The host agent connects outward and executes only the allowlisted operations above.
+The `worker/` directory contains the provider registry API and D1 migration. It supports admin-created provider credentials, authenticated agent heartbeats, and public discovery of online/offline providers. A provider is online when its heartbeat is newer than 45 seconds. Hardware metadata includes architecture, OS, logical CPUs, memory and GPU presence. Provider tokens are stored as SHA-256 hashes and shown only once at registration.
+
+Deploy after creating a Cloudflare D1 database named `nexplay`: update `worker/wrangler.toml` with its database ID, then run `npm install`, `npm run db:migrate:remote` and `npm run deploy` from `worker/`. Set the admin secret with `npx wrangler secret put NEXPLAY_ADMIN_TOKEN`. Register a provider using `POST /api/admin/providers` with `Authorization: Bearer $NEXPLAY_ADMIN_TOKEN` and JSON `{"label":"community-host-01"}`. Save the returned `provider_id` and one-time `token`; set them as `NEXPLAY_AGENT_ID` and `NEXPLAY_AGENT_TOKEN` on that provider. Public discovery is available at `GET /api/providers`.
+
+Cloudflare Workers is the public API/authentication gateway; D1 holds provider metadata and Tigris can store user-owned configuration and platform artifacts. The host agent connects outward and executes only the allowlisted operations above.
 
 Tigris is object storage, not a game host. NEXPLAY still needs GPU-capable Linux machines, supported drivers, adequate network bandwidth and a secure streaming path. NELRoot is open-source runtime software, not a free cloud provider: community providers supply the physical hardware. The current NELRoot service runtime does not yet publish guest networking or pass through gaming GPUs/devices, so this integration is an experimental execution backend rather than a playable cloud-gaming stack.
 
@@ -123,7 +125,7 @@ cargo install nexplay-agent
 cargo install nexplay-cli
 ```
 
-The CLI supports `login`, `logout`, `config`, `doctor`, `runtime`, `streaming`, `instance list/create/delete` and `session list/launch/stop`. Remote node registration and inventory are intentionally not advertised until the Cloudflare Worker/D1 gateway exists.
+The CLI supports `login`, `logout`, `config`, `doctor`, `runtime`, `streaming`, `instance list/create/delete` and `session list/launch/stop`. Provider discovery is available through the Worker API; authenticated remote command execution remains a later milestone.
 
 To publish, add a crates.io API token as the GitHub repository secret `CARGO_REGISTRY_TOKEN`, then manually run **Publish crates.io** and enable its confirmation input. Check crate-name availability and version status first. The workflow validates formatting, compilation, tests and package contents before publishing.
 

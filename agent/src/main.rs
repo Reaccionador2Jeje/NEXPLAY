@@ -1,4 +1,5 @@
 mod nelroot;
+mod provider_metadata;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,15 @@ fn valid_agent_id(value: &str) -> bool {
 
 async fn poll_once(client: &Client, base: &Url, agent_id: &str, provider: &mut nelroot::ProviderRuntime) -> Result<(), String> {
     let token = required("NEXPLAY_AGENT_TOKEN")?;
+    let heartbeat_url = base.join("api/agents/v1/heartbeat").map_err(|error| error.to_string())?;
+    let heartbeat = client.post(heartbeat_url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"agent_id": agent_id, "metadata": provider_metadata::collect()}))
+        .send().await.map_err(|error| format!("provider heartbeat failed: {error}"))?;
+    if !heartbeat.status().is_success() {
+        return Err(format!("provider heartbeat returned {}", heartbeat.status()));
+    }
+
     let poll_url = base.join("api/agents/v1/commands/next")
         .map_err(|error| error.to_string())?;
     let response = client.get(poll_url)
