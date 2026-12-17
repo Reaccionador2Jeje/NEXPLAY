@@ -2,7 +2,6 @@ package dev.atdev.nexplay
 
 import android.app.Activity
 import android.os.Bundle
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -41,7 +40,7 @@ class MainActivity : Activity() {
         endpoint = EditText(this).apply {
             hint = "https://your-nexplay-worker.workers.dev"
             singleLine = true
-            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
         healthButton = Button(this).apply { text = "Check gateway" }
         providersButton = Button(this).apply { text = "Discover providers" }
