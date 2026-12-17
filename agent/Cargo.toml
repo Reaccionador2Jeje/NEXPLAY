@@ -6,7 +6,6 @@ license.workspace = true
 description = "Outbound-only Incus host agent for the NEXPLAY cloud gaming platform"
 readme = "README.md"
 repository = "https://github.com/Reaccionador2Jeje/NEXPLAY"
-homepage = "https://github.com/Reaccionador2Jeje/NEXPLAY"
 keywords = ["cloud-gaming", "incus", "linux", "agent"]
 categories = ["command-line-utilities", "virtualization"]
 
