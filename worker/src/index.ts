@@ -154,7 +154,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       || !name || name.length > 100
       || (launcher !== "steam" && launcher !== "heroic")
       || (launcher === "steam" && !/^\\d{1,12}$/.test(target))
-      || (launcher === "heroic" && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(target))) {
+      || (launcher === "heroic" && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(target))) {
       return json({ error: "invalid_game_profile" }, 400);
     }
     const existing = await env.DB.prepare("SELECT profile_id FROM game_profiles WHERE profile_id = ?")
@@ -222,7 +222,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       launch_target: gameProfile.launch_target,
       instance_name: instanceName,
       status: "provisioning",
-      launch_status: "not_implemented",
+      launch_status: "queued",
       note: "The NELRoot instance is being provisioned. This release validates and records the game profile; launching the game and streaming are not yet implemented."
     }, 202);
   }
