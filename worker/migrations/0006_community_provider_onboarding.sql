@@ -14,3 +14,4 @@ CREATE TABLE IF NOT EXISTS provider_registration_limits (
   window_started_at INTEGER NOT NULL,
   request_count INTEGER NOT NULL DEFAULT 0
 );
+ALTER TABLE providers ADD COLUMN accepting_sessions INTEGER NOT NULL DEFAULT 1 CHECK (accepting_sessions IN (0, 1));
