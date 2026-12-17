@@ -131,14 +131,96 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json({ status: "online", last_seen_at: now });
   }
 
+  const controlMatch = path.match(/^\/api\/control\/providers\/([A-Za-z0-9_-]{1,80})\/commands$/);
+  if (request.method === "POST" && controlMatch) {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    const providerId = controlMatch[1];
+    const provider = await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ?")
+      .bind(providerId).first<{ provider_id: string }>();
+    if (!provider) return json({ error: "provider_not_found" }, 404);
+
+    let body: { command?: unknown };
+    try { body = await request.json() as { command?: unknown }; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    const command = body.command;
+    if (!command || typeof command !== "object" || Array.isArray(command)) {
+      return json({ error: "invalid_command" }, 400);
+    }
+    const input = command as Record<string, unknown>;
+    let normalized: Record<string, string>;
+    if (input.type === "ping" || input.type === "list_instances") {
+      if (Object.keys(input).length !== 1) return json({ error: "invalid_command_fields" }, 400);
+      normalized = { type: input.type };
+    } else if (input.type === "create_instance" || input.type === "delete_instance") {
+      const name = input.name;
+      if (Object.keys(input).length !== 2 || typeof name !== "string"
+        || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(name)) {
+        return json({ error: "invalid_instance_name_or_fields" }, 400);
+      }
+      normalized = { type: input.type, name };
+    } else {
+      return json({ error: "unsupported_command" }, 400);
+    }
+
+    const commandId = crypto.randomUUID().replaceAll("-", "");
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(
+      "INSERT INTO provider_commands (command_id, provider_id, command_json, status, attempts, created_at) VALUES (?, ?, ?, 'queued', 0, ?)"
+    ).bind(commandId, providerId, JSON.stringify(normalized), now).run();
+    return json({ command_id: commandId, provider_id: providerId, status: "queued", command: normalized }, 202);
+  }
+
   if (request.method === "GET" && path === "/api/agents/v1/commands/next") {
     const providerId = url.searchParams.get("agent_id") || "";
     if (!validId(providerId) || !await authenticateProvider(request, env, providerId)) {
       return json({ error: "unauthorized_provider" }, 401);
     }
-    // Provider discovery ships before the durable command queue. An empty
-    // queue is represented by 204, which the current Rust agent understands.
-    return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    const now = Math.floor(Date.now() / 1000);
+    const leaseUntil = now + 60;
+    // One atomic UPDATE claims exactly one queued or expired lease. Commands
+    // are bounded to five attempts so abandoned leases cannot loop forever.
+    await env.DB.prepare(
+      "UPDATE provider_commands SET status = 'failed', error = 'lease_attempts_exhausted', completed_at = ? WHERE provider_id = ? AND status = 'leased' AND lease_expires_at <= ? AND attempts >= 5"
+    ).bind(now, providerId, now).run();
+    const claimed = await env.DB.prepare(
+      "UPDATE provider_commands SET status = 'leased', lease_expires_at = ?, attempts = attempts + 1 WHERE command_id = (SELECT command_id FROM provider_commands WHERE provider_id = ? AND attempts < 5 AND (status = 'queued' OR (status = 'leased' AND lease_expires_at <= ?)) ORDER BY created_at ASC LIMIT 1) AND provider_id = ? RETURNING command_id, command_json"
+    ).bind(leaseUntil, providerId, now, providerId)
+      .first<{ command_id: string; command_json: string }>();
+    if (!claimed) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    return json({ command_id: claimed.command_id, command: JSON.parse(claimed.command_json) }, 200);
+  }
+
+  const resultMatch = path.match(/^\/api\/agents\/v1\/commands\/([A-Za-z0-9_-]{1,80})\/result$/);
+  if (request.method === "POST" && resultMatch) {
+    const commandId = resultMatch[1];
+    let body: { status?: unknown; result?: unknown; error?: unknown; agent_id?: unknown };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    // Provider identity is derived from the command row, never trusted from
+    // the result body. Check the bearer against that owning provider.
+    const commandRow = await env.DB.prepare(
+      "SELECT provider_id, status FROM provider_commands WHERE command_id = ?"
+    ).bind(commandId).first<{ provider_id: string; status: string }>();
+    if (!commandRow || !await authenticateProvider(request, env, commandRow.provider_id)) {
+      return json({ error: "unauthorized_provider" }, 401);
+    }
+    if (commandRow.status !== "leased") return json({ error: "command_not_leased" }, 409);
+    if (body.status !== "succeeded" && body.status !== "failed") {
+      return json({ error: "invalid_result_status" }, 400);
+    }
+    const resultJson = body.result === undefined || body.result === null ? null : JSON.stringify(body.result);
+    if (resultJson && resultJson.length > 16_384) return json({ error: "result_too_large" }, 413);
+    const errorText = typeof body.error === "string" ? body.error.slice(0, 1000) : null;
+    if (body.status === "failed" && !errorText) return json({ error: "failure_reason_required" }, 400);
+    const now = Math.floor(Date.now() / 1000);
+    const update = await env.DB.prepare(
+      "UPDATE provider_commands SET status = ?, result_json = ?, error = ?, completed_at = ?, lease_expires_at = NULL WHERE command_id = ? AND provider_id = ? AND status = 'leased'"
+    ).bind(body.status, resultJson, errorText, now, commandId, commandRow.provider_id).run();
+    if (!update.meta.changes) return json({ error: "command_state_changed" }, 409);
+    return json({ command_id: commandId, status: body.status, completed_at: now });
   }
 
   return json({ error: "not_found" }, 404);

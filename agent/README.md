@@ -47,7 +47,7 @@ restart = "never"
 
 The current NELRoot runtime uses private user, mount, PID and network namespaces. Guest networking is not published, GPU/device access is not implemented, and the service supervisor is in-process. Stopping the agent stops the services it owns. This is an experimental runtime integration, not yet a production cloud-gaming sandbox.
 
-The Worker provider-discovery API is in `worker/`. The durable command queue is not implemented yet; the agent receives an empty queue until that feature ships.
+The Worker provider registry and durable command queue are in `worker/`. It leases one allowlisted command at a time for 60 seconds and retries abandoned leases up to five attempts. Results are posted automatically by the agent. The supported command types are `ping`, `list_instances`, `create_instance` and `delete_instance`; arbitrary shell execution is not supported.
 
 ## License
 
