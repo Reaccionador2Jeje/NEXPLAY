@@ -1,8 +1,7 @@
 use serde::Serialize;
 use std::{
     net::{SocketAddr, TcpStream},
-    path::Path,
-    process::Command,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -76,17 +75,15 @@ fn gpu_device_present() -> bool {
 }
 
 fn sunshine_installed() -> bool {
+    let user_flatpak = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .is_some_and(|home| {
+            home.join(".local/share/flatpak/app/dev.lizardbyte.sunshine").exists()
+        });
+
     executable_on_path("sunshine")
         || Path::new("/var/lib/flatpak/app/dev.lizardbyte.sunshine").exists()
-        || Path::new("/home").read_dir().is_ok_and(|mut users| {
-            users.any(|user| {
-                user.ok().is_some_and(|user| {
-                    user.path()
-                        .join(".local/share/flatpak/app/dev.lizardbyte.sunshine")
-                        .exists()
-                })
-            })
-        })
+        || user_flatpak
 }
 
 fn web_ui_reachable() -> bool {
