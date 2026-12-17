@@ -26,6 +26,7 @@ pub struct ProviderRuntime {
     manifest: ServiceManifest,
     service_name: String,
     registered: BTreeSet<String>,
+    deleted: BTreeSet<String>,
 }
 
 impl ProviderRuntime {
@@ -50,12 +51,16 @@ impl ProviderRuntime {
             manifest,
             service_name,
             registered: BTreeSet::new(),
+            deleted: BTreeSet::new(),
         })
     }
 
     pub fn list(&mut self) -> Result<Vec<Instance>, String> {
         let mut instances = Vec::new();
         for name in self.registered.iter().cloned().collect::<Vec<_>>() {
+            if self.deleted.contains(&name) {
+                continue;
+            }
             let Some(status) = self.runtime.list(&name)?.into_iter().next() else {
                 continue;
             };
@@ -77,6 +82,7 @@ impl ProviderRuntime {
             self.registered.insert(name.clone());
         }
 
+        self.deleted.remove(&name);
         let status = self.runtime.status(&name, &self.service_name)?;
         let status = if status.state == ServiceState::Running {
             status
@@ -99,6 +105,7 @@ impl ProviderRuntime {
         if status.state == ServiceState::Running {
             self.runtime.stop(name, &self.service_name)?;
         }
+        self.deleted.insert(name.to_owned());
         Ok(())
     }
 }
