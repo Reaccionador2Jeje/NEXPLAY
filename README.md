@@ -100,10 +100,37 @@ Requires Debian/Ubuntu, a graphical session, supported GPU/driver and Flatpak. C
 
 Game anti-cheat support depends on each publisher and may not work in virtualized/cloud environments. NEXPLAY does not bypass anti-cheat. Never put Steam/Epic passwords in configuration or logs. Protect Sunshine's web UI and use TLS for remote connections. This prototype is not yet a per-user sandbox.
 
+## Rust packages
+
+The workspace contains two independently publishable crates:
+
+| Crate | Executable | Purpose |
+|---|---|---|
+| `nexplay-agent` | `nexplay-agent` | Outbound Incus host agent. |
+| `nexplay-cli` | `nexplay` | CLI for configuration, diagnostics, instances and game sessions. |
+
+Install from a cloned repository:
+
+```sh
+cargo install --path agent
+cargo install --path cli
+```
+
+After publication:
+
+```sh
+cargo install nexplay-agent
+cargo install nexplay-cli
+```
+
+The CLI supports `login`, `logout`, `config`, `doctor`, `runtime`, `streaming`, `instance list/create/delete` and `session list/launch/stop`. Remote node registration and inventory are intentionally not advertised until the Cloudflare Worker/D1 gateway exists.
+
+To publish, add a crates.io API token as the GitHub repository secret `CARGO_REGISTRY_TOKEN`, then manually run **Publish crates.io** and enable its confirmation input. Check crate-name availability and version status first. The workflow validates formatting, compilation, tests and package contents before publishing.
+
 ## Releases
 
-Push a tag such as `v0.1.0` to build Linux server and agent archives for x86_64 and aarch64. CI checks formatting, compilation, Clippy and tests.
+Push a tag such as `v0.1.0` to build Linux server, agent and CLI archives for x86_64 and aarch64. CI checks formatting, compilation, Clippy, tests and package contents.
 
 ## License
 
-MIT
+BSD-3-Clause
