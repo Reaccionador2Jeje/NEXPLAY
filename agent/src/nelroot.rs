@@ -119,8 +119,12 @@ impl ProviderRuntime {
         };
 
         let name = format!("{PREFIX}{suffix}");
-        if self.registered.contains(&name) && !self.deleted.contains(&name) {
-            return Err("NEXPLAY instance already exists".into());
+        if self.registered.contains(&name) {
+            if self.deleted.contains(&name) {
+                return Err("NEXPLAY instance has already been deleted".into());
+            }
+            let status = self.runtime.status(&name, &self.service_name)?;
+            return Ok(to_instance(name, status.state));
         }
 
         let mut manifest = self.manifest.clone();
