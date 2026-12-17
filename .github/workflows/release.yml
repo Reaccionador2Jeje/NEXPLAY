@@ -29,11 +29,13 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
-          cargo build --release -p nexplay-server -p nexplay-agent --target ${{ matrix.target }}
+          cargo build --release -p nexplay-server -p nexplay-agent -p nexplay-cli --target ${{ matrix.target }}
       - name: Package server
         run: tar -czf nexplay-server-linux-${{ matrix.suffix }}.tar.gz -C target/${{ matrix.target }}/release nexplay-server
       - name: Package agent
         run: tar -czf nexplay-agent-linux-${{ matrix.suffix }}.tar.gz -C target/${{ matrix.target }}/release nexplay-agent
+      - name: Package CLI
+        run: tar -czf nexplay-cli-linux-${{ matrix.suffix }}.tar.gz -C target/${{ matrix.target }}/release nexplay
       - uses: actions/upload-artifact@v4
         with:
           name: nexplay-linux-${{ matrix.suffix }}
