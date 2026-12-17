@@ -83,14 +83,15 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
   if (request.method === "GET" && path === "/api/providers") {
     const cutoff = Math.floor(Date.now() / 1000) - 45;
+    await env.DB.prepare("UPDATE providers SET status = 'offline' WHERE last_seen_at IS NULL OR last_seen_at < ?").bind(cutoff).run();
     const result = await env.DB.prepare(
-      "SELECT provider_id, label, metadata_json, last_seen_at FROM providers WHERE last_seen_at >= ? ORDER BY last_seen_at DESC"
-    ).bind(cutoff).all<{ provider_id: string; label: string; metadata_json: string; last_seen_at: number }>();
+      "SELECT provider_id, label, metadata_json, status, last_seen_at FROM providers ORDER BY status DESC, last_seen_at DESC"
+    ).all<{ provider_id: string; label: string; metadata_json: string; status: string; last_seen_at: number | null }>();
     return json({
       providers: (result.results || []).map((row) => ({
         provider_id: row.provider_id,
         label: row.label,
-        status: "online",
+        status: row.status,
         last_seen_at: row.last_seen_at,
         metadata: JSON.parse(row.metadata_json) as ProviderMetadata
       }))
@@ -113,6 +114,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       || typeof metadata.operating_system !== "string"
       || !Number.isInteger(metadata.logical_cpus)
       || metadata.logical_cpus < 1 || metadata.logical_cpus > 512
+      || (metadata.memory_total_mb !== null && (!Number.isInteger(metadata.memory_total_mb) || metadata.memory_total_mb < 0 || metadata.memory_total_mb > 4_194_304))
       || typeof metadata.gpu_detected !== "boolean"
       || !Array.isArray(metadata.gpu_devices)
       || metadata.gpu_devices.length > 32
