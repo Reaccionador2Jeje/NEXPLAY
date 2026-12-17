@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::fs;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderMetadata {
