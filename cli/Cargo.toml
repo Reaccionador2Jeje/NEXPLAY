@@ -6,7 +6,6 @@ license.workspace = true
 description = "Command-line client for the NEXPLAY Linux cloud gaming platform"
 readme = "README.md"
 repository = "https://github.com/Reaccionador2Jeje/NEXPLAY"
-homepage = "https://github.com/Reaccionador2Jeje/NEXPLAY"
 keywords = ["cloud-gaming", "gaming", "linux", "cli"]
 categories = ["command-line-utilities"]
 
