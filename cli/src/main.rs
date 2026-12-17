@@ -146,8 +146,10 @@ fn save_config(config: &Config) -> Result<(), String> {
 fn api_client(config: &Config) -> Result<(Client, String), String> {
     let mut base = reqwest::Url::parse(&config.api_url)
         .map_err(|error| format!("invalid API URL: {error}"))?;
-    if !matches!(base.scheme(), "http" | "https") || base.host_str().is_none() {
-        return Err("API URL must be an absolute HTTP(S) URL".into());
+    let local_http = base.scheme() == "http"
+        && matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
+    if (base.scheme() != "https" && !local_http) || base.host_str().is_none() {
+        return Err("API URL must use HTTPS (HTTP is allowed only for localhost testing)".into());
     }
     if !base.username().is_empty() || base.password().is_some() || base.query().is_some() || base.fragment().is_some() {
         return Err("API URL must not contain credentials, query parameters or fragments".into());
