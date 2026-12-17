@@ -1,3 +1,4 @@
+mod incus;
 mod runtime;
 mod sessions;
 mod streaming;
@@ -30,6 +31,17 @@ fn authorized(headers: &HeaderMap, token: &Option<String>) -> bool {
     }
 }
 
+// Infrastructure endpoints fail closed, even when the general API token is absent.
+fn infrastructure_authorized(headers: &HeaderMap, token: &Option<String>) -> bool {
+    token.as_ref().is_some_and(|expected| {
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            == Some(expected.as_str())
+    })
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
@@ -44,6 +56,67 @@ async fn runtime_status() -> Json<runtime::RuntimeStatus> {
 
 async fn streaming_status() -> Json<streaming::StreamingStatus> {
     Json(streaming::inspect())
+}
+
+async fn incus_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<incus::IncusStatus>, StatusCode> {
+    if !infrastructure_authorized(&headers, &state.api_token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(Json(incus::status().await))
+}
+
+async fn incus_instances(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<incus::Instance>>, (StatusCode, String)> {
+    if !infrastructure_authorized(&headers, &state.api_token) {
+        return Err((StatusCode::UNAUTHORIZED, "infrastructure API requires NEXPLAY_API_TOKEN".into()));
+    }
+    incus::list_instances().await.map(Json).map_err(|error| {
+        tracing::warn!(error = %incus::error_message(error), "Incus list failed");
+        (StatusCode::SERVICE_UNAVAILABLE, "Incus is unavailable".into())
+    })
+}
+
+#[derive(Deserialize)]
+struct CreateInstance {
+    name: String,
+}
+
+async fn create_incus_instance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateInstance>,
+) -> Result<(StatusCode, Json<incus::Instance>), (StatusCode, String)> {
+    if !infrastructure_authorized(&headers, &state.api_token) {
+        return Err((StatusCode::UNAUTHORIZED, "infrastructure API requires NEXPLAY_API_TOKEN".into()));
+    }
+    incus::create_instance(input.name.trim()).await
+        .map(|instance| (StatusCode::CREATED, Json(instance)))
+        .map_err(|error| {
+            let message = incus::error_message(error);
+            let code = if message.starts_with("invalid") { StatusCode::BAD_REQUEST } else { StatusCode::SERVICE_UNAVAILABLE };
+            tracing::warn!(%message, "Incus create failed");
+            (code, message)
+        })
+}
+
+async fn delete_incus_instance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    if !infrastructure_authorized(&headers, &state.api_token) {
+        return Err((StatusCode::UNAUTHORIZED, "infrastructure API requires NEXPLAY_API_TOKEN".into()));
+    }
+    incus::delete_instance(&name).await.map(|_| StatusCode::NO_CONTENT).map_err(|error| {
+        let message = incus::error_message(error);
+        let code = if message == "NEXPLAY instance not found" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
+        (code, message)
+    })
 }
 
 async fn list_sessions(
@@ -133,6 +206,9 @@ async fn main() {
         .route("/healthz", get(health))
         .route("/api/v1/runtime", get(runtime_status))
         .route("/api/v1/streaming", get(streaming_status))
+        .route("/api/v1/infrastructure/incus", get(incus_status))
+        .route("/api/v1/infrastructure/incus/instances", get(incus_instances).post(create_incus_instance))
+        .route("/api/v1/infrastructure/incus/instances/:name", delete(delete_incus_instance))
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
         .route("/api/v1/sessions/:id", delete(delete_session))
         .layer(CorsLayer::permissive())
