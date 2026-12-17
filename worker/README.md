@@ -13,6 +13,32 @@ The migration directory is applied in order. Do not deploy the Worker before app
 
 `POST /api/admin/providers` requires `Authorization: Bearer $NEXPLAY_ADMIN_TOKEN` and JSON `{"label":"community-host-01"}`. Save the returned provider ID and one-time token. Configure them as `NEXPLAY_AGENT_ID` and `NEXPLAY_AGENT_TOKEN` on the provider host.
 
+## Game profile catalog
+
+Game profiles are admin-managed records; clients cannot submit arbitrary launch commands or arguments.
+
+Create a Steam profile (numeric App ID):
+
+```sh
+curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/game-profiles" \
+  -H "Authorization: Bearer $NEXPLAY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"profile_id":"steam-example","name":"Example Steam game","launcher":"steam","launch_target":"570"}'
+```
+
+For a Heroic profile, use `"launcher":"heroic"` and a validated installed-game slug as `launch_target`. List enabled profiles publicly with `GET /api/game-profiles`.
+
+Create sessions using a catalog ID, not a free-form game ID:
+
+```sh
+curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/sessions" \
+  -H "Authorization: Bearer $NEXPLAY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"game_profile_id":"steam-example"}'
+```
+
+The session records the selected profile and provisions its NELRoot instance. **The profile is metadata only in this release:** the agent does not launch Steam/Heroic or execute game processes, and no streaming endpoint is created.
+
 ## Session orchestration
 
 Create a session and let the orchestrator choose the least-loaded online provider:
@@ -61,7 +87,9 @@ The agent polls `GET /api/agents/v1/commands/next?agent_id=PROVIDER_ID` with its
 - `POST /api/control/providers/{provider_id}/commands` — enqueue an allowlisted command (admin).
 - `GET /api/agents/v1/commands/next?agent_id=...` — claim next command (provider).
 - `POST /api/agents/v1/commands/{command_id}/result` — submit command result (provider).
-- `POST /api/control/sessions` — schedule a session (admin).
+- `GET /api/game-profiles` — list enabled game profiles.
+- `POST /api/control/game-profiles` — register a validated profile (admin).
+- `POST /api/control/sessions` — schedule a session by `game_profile_id` (admin).
 - `GET /api/control/sessions` — list sessions (admin).
 - `POST /api/control/sessions/{session_id}/stop` — stop a session (admin).
 
