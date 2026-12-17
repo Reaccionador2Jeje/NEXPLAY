@@ -157,8 +157,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
     const sessionId = crypto.randomUUID().replaceAll("-", "");
     const commandId = crypto.randomUUID().replaceAll("-", "");
-    const instanceName = "session_" + sessionId.slice(0, 16);
-    const command = { type: "create_instance", name: instanceName, session_id: sessionId, session_action: "start" };
+    const instanceSuffix = "session-" + sessionId.slice(0, 16);
+    const instanceName = "nexplay-" + instanceSuffix;
+    const command = { type: "create_instance", name: instanceSuffix, session_id: sessionId, session_action: "start" };
     await env.DB.batch([
       env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, instance_name, status, command_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'provisioning', ?, ?, ?)")
         .bind(sessionId, provider.provider_id, body.game_id, instanceName, commandId, now, now),
