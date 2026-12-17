@@ -1,0 +1,21 @@
+[package]
+name = "nexplay-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line client for the NEXPLAY Linux cloud gaming platform"
+readme = "README.md"
+repository = "https://github.com/Reaccionador2Jeje/NEXPLAY"
+homepage = "https://github.com/Reaccionador2Jeje/NEXPLAY"
+keywords = ["cloud-gaming", "gaming", "linux", "cli"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "nexplay"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
