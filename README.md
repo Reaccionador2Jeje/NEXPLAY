@@ -104,6 +104,20 @@ The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. The *
 
 The Rust CLI is the current desktop control client. The Android app is a gateway diagnostics client only; neither client provides video decoding or game streaming in this release. The Rust server's `/api/v1/streaming` endpoint is a host-local diagnostic and should not be exposed directly to the public internet.
 
+## Linux desktop graphical client
+
+The native Rust desktop app is available in `desktop/`. It provides a graphical dashboard for gateway diagnostics, provider discovery and streaming launch. Build it with:
+
+```sh
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libasound2-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+cargo build --release -p nexplay-desktop
+./target/release/nexplay-desktop
+```
+
+For video, NEXPLAY delegates Sunshine/GameStream transport and hardware decoding to Moonlight. Install Moonlight separately, pair the client with the Sunshine host in Moonlight, then use the Streaming page with the host address and the exact app name published by Sunshine. The client launches Moonlight's `stream` command; it does not implement its own decoder or relay.
+
+The desktop CI workflow publishes a Linux x86_64 build artifact. A launched Moonlight process is not proof of a playable stream: the host must be reachable, paired, GPU-capable and configured with Sunshine. NEXPLAY's current control plane does not yet create the streaming network path automatically.
+
 ## Install gaming host components
 
 ```sh
