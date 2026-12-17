@@ -4,13 +4,15 @@ AtDev's Linux-based cloud gaming platform: run games on GPU-equipped Linux hosts
 
 ## MVP implemented
 
-- Rust HTTP control plane with health, runtime diagnostics, streaming diagnostics and session-request endpoints.
-- In-memory session registry (development only; resets on restart).
+- Rust HTTP control plane with health, runtime diagnostics, streaming diagnostics and session endpoints.
+- Steam game launch through a numeric Steam App ID.
+- Epic library launch through Heroic using a validated game slug.
+- Session process tracking; deleting a session stops its launcher process.
 - Debian/Ubuntu host installer for Steam, Heroic and Sunshine via Flatpak.
 - User-level Sunshine systemd service.
 - GitHub Actions CI and tagged Linux server releases for x86_64 and aarch64.
 
-This is an early host/control-plane MVP, **not yet a public multi-user cloud gaming service**. It does not provision GPU machines, launch games for sessions, provide billing, or include finished Android/desktop applications.
+This is an early single-host MVP, **not yet a public multi-user cloud gaming service**. It does not provision GPU machines, isolate users, provide billing, or include finished Android/desktop applications. Session metadata is in memory and resets when the server restarts.
 
 ## Run the control plane
 
@@ -32,10 +34,12 @@ Do not expose an unauthenticated instance to the internet. Session routes requir
 - `GET /api/v1/runtime`
 - `GET /api/v1/streaming`
 - `GET /api/v1/sessions`
-- `POST /api/v1/sessions` JSON: `{"game":"Example game","launcher":"steam"}` (`steam`, `epic`, `other`)
-- `DELETE /api/v1/sessions/{id}`
+- `POST /api/v1/sessions` JSON:
+  - Steam: `{"game":"570","launcher":"steam"}` (game is the numeric Steam App ID)
+  - Epic via Heroic: `{"game":"game-slug","launcher":"epic"}` (use the installed Heroic game's launch slug)
+- `DELETE /api/v1/sessions/{id}` stops the tracked launcher process.
 
-The session API records requests; it does not yet launch games or create isolated desktops.
+The server starts Steam with `steam -applaunch APP_ID` or its Flatpak equivalent. Epic sessions are handed to Heroic through its `heroic://launch/SLUG` URI. The `other` launcher is intentionally disabled until a sandboxed execution model exists. No shell is used to build launch commands.
 
 ## Install gaming host components
 
@@ -48,7 +52,7 @@ Requires Debian/Ubuntu, a graphical session, supported GPU/driver and Flatpak. C
 
 ## Compatibility and safety
 
-Game anti-cheat support depends on each publisher and may not work in virtualized/cloud environments. NEXPLAY does not bypass anti-cheat. Never put Steam/Epic passwords in configuration or logs. Protect Sunshine's web UI and use TLS for remote connections.
+Game anti-cheat support depends on each publisher and may not work in virtualized/cloud environments. NEXPLAY does not bypass anti-cheat. Never put Steam/Epic passwords in configuration or logs. Protect Sunshine's web UI and use TLS for remote connections. Do not expose this early process manager to untrusted users: it is not yet a per-user sandbox.
 
 ## Releases
 
