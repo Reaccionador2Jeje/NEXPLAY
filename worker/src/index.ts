@@ -131,6 +131,87 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json({ status: "online", last_seen_at: now });
   }
 
+  if (request.method === "POST" && path === "/api/control/sessions") {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    let body: { game_id?: unknown; provider_id?: unknown };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    if (typeof body.game_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(body.game_id)) {
+      return json({ error: "invalid_game_id" }, 400);
+    }
+    if (body.provider_id !== undefined && !validId(body.provider_id)) {
+      return json({ error: "invalid_provider_id" }, 400);
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const provider = body.provider_id
+      ? await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ? AND status = 'online' AND last_seen_at >= ?")
+          .bind(body.provider_id, now - 45).first<{ provider_id: string }>()
+      : await env.DB.prepare(
+          "SELECT p.provider_id FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE p.status = 'online' AND p.last_seen_at >= ? GROUP BY p.provider_id ORDER BY COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
+        ).bind(now - 45).first<{ provider_id: string }>();
+    if (!provider) return json({ error: "no_online_provider" }, 503);
+
+    const sessionId = crypto.randomUUID().replaceAll("-", "");
+    const commandId = crypto.randomUUID().replaceAll("-", "");
+    const instanceName = "session_" + sessionId.slice(0, 16);
+    const command = { type: "create_instance", name: instanceName, session_id: sessionId, session_action: "start" };
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, instance_name, status, command_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'provisioning', ?, ?, ?)")
+        .bind(sessionId, provider.provider_id, body.game_id, instanceName, commandId, now, now),
+      env.DB.prepare("INSERT INTO provider_commands (command_id, provider_id, command_json, status, attempts, created_at) VALUES (?, ?, ?, 'queued', 0, ?)")
+        .bind(commandId, provider.provider_id, JSON.stringify(command), now)
+    ]);
+    return json({
+      session_id: sessionId,
+      provider_id: provider.provider_id,
+      game_id: body.game_id,
+      instance_name: instanceName,
+      status: "provisioning",
+      note: "The NELRoot instance is being provisioned. Game launch and streaming are not yet part of this orchestrator."
+    }, 202);
+  }
+
+  if (request.method === "GET" && path === "/api/control/sessions") {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    const result = await env.DB.prepare(
+      "SELECT session_id, provider_id, game_id, instance_name, status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    return json({ sessions: result.results || [] });
+  }
+
+  const stopSessionMatch = path.match(/^\/api\/control\/sessions\/([A-Za-z0-9_-]{1,80})\/stop$/);
+  if (request.method === "POST" && stopSessionMatch) {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    const session = await env.DB.prepare(
+      "SELECT session_id, provider_id, instance_name, status FROM sessions WHERE session_id = ?"
+    ).bind(stopSessionMatch[1]).first<{ session_id: string; provider_id: string; instance_name: string; status: string }>();
+    if (!session) return json({ error: "session_not_found" }, 404);
+    if (session.status === "stopped") return json({ session_id: session.session_id, status: "stopped" });
+    if (session.status === "stopping") return json({ session_id: session.session_id, status: "stopping" }, 202);
+    if (session.status !== "ready") return json({ error: "session_not_ready", status: session.status }, 409);
+
+    const now = Math.floor(Date.now() / 1000);
+    const commandId = crypto.randomUUID().replaceAll("-", "");
+    const command = { type: "delete_instance", name: session.instance_name, session_id: session.session_id, session_action: "stop" };
+    await env.DB.batch([
+      env.DB.prepare("UPDATE sessions SET status = 'stopping', command_id = ?, updated_at = ? WHERE session_id = ? AND status = 'ready'")
+        .bind(commandId, now, session.session_id),
+      env.DB.prepare("INSERT INTO provider_commands (command_id, provider_id, command_json, status, attempts, created_at) VALUES (?, ?, ?, 'queued', 0, ?)")
+        .bind(commandId, session.provider_id, JSON.stringify(command), now)
+    ]);
+    return json({ session_id: session.session_id, status: "stopping", command_id: commandId }, 202);
+  }
+
   const controlMatch = path.match(/^\/api\/control\/providers\/([A-Za-z0-9_-]{1,80})\/commands$/);
   if (request.method === "POST" && controlMatch) {
     const admin = bearer(request);
@@ -220,6 +301,21 @@ async function handle(request: Request, env: Env): Promise<Response> {
       "UPDATE provider_commands SET status = ?, result_json = ?, error = ?, completed_at = ?, lease_expires_at = NULL WHERE command_id = ? AND provider_id = ? AND status = 'leased'"
     ).bind(body.status, resultJson, errorText, now, commandId, commandRow.provider_id).run();
     if (!update.meta.changes) return json({ error: "command_state_changed" }, 409);
+
+    let command: { session_id?: unknown; session_action?: unknown };
+    try { command = JSON.parse((await env.DB.prepare("SELECT command_json FROM provider_commands WHERE command_id = ?").bind(commandId).first<{ command_json: string }>())?.command_json || "{}") as typeof command; }
+    catch { command = {}; }
+    if (typeof command.session_id === "string" && (command.session_action === "start" || command.session_action === "stop")) {
+      if (command.session_action === "start") {
+        await env.DB.prepare(
+          "UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'provisioning'"
+        ).bind(body.status === "succeeded" ? "ready" : "failed", errorText, now, command.session_id, commandId).run();
+      } else {
+        await env.DB.prepare(
+          "UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'stopping'"
+        ).bind(body.status === "succeeded" ? "stopped" : "ready", errorText, now, command.session_id, commandId).run();
+      }
+    }
     return json({ command_id: commandId, status: body.status, completed_at: now });
   }
 
