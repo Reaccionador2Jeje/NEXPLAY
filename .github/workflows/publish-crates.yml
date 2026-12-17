@@ -1,0 +1,33 @@
+name: Publish crates.io
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_publish:
+        description: "Publish nexplay-agent and nexplay-cli 0.1.0 to crates.io"
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: inputs.confirm_publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify workspace and package metadata
+        run: |
+          cargo fmt --all -- --check
+          cargo check --workspace --all-targets
+          cargo test --workspace
+          cargo package -p nexplay-agent --no-verify
+          cargo package -p nexplay-cli --no-verify
+      - name: Publish NEXPLAY Node Agent
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p nexplay-agent
+      - name: Publish NEXPLAY CLI
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p nexplay-cli
