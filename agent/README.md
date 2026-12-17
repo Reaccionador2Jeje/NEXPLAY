@@ -47,7 +47,7 @@ restart = "never"
 
 The current NELRoot runtime uses private user, mount, PID and network namespaces. Guest networking is not published, GPU/device access is not implemented, and the service supervisor is in-process. Stopping the agent stops the services it owns. This is an experimental runtime integration, not yet a production cloud-gaming sandbox.
 
-The production Cloudflare Worker/D1 gateway is not implemented yet, so a published agent binary alone does not provide remote node management.
+The Worker provider-discovery API is in `worker/`. The durable command queue is not implemented yet; the agent receives an empty queue until that feature ships.
 
 ## License
 
