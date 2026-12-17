@@ -150,13 +150,14 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const cutoff = Math.floor(Date.now() / 1000) - 45;
     await env.DB.prepare("UPDATE providers SET status = 'offline' WHERE approved = 1 AND revoked = 0 AND (last_seen_at IS NULL OR last_seen_at < ?)").bind(cutoff).run();
     const result = await env.DB.prepare(
-      "SELECT provider_id, label, region, metadata_json, status, last_seen_at FROM providers WHERE approved = 1 AND revoked = 0 ORDER BY status DESC, last_seen_at DESC"
-    ).all<{ provider_id: string; label: string; region: string; metadata_json: string; status: string; last_seen_at: number | null }>();
+      "SELECT provider_id, label, region, accepting_sessions, metadata_json, status, last_seen_at FROM providers WHERE approved = 1 AND revoked = 0 ORDER BY status DESC, last_seen_at DESC"
+    ).all<{ provider_id: string; label: string; region: string; accepting_sessions: number; metadata_json: string; status: string; last_seen_at: number | null }>();
     return json({
       providers: (result.results || []).map((row) => ({
         provider_id: row.provider_id,
         label: row.label,
         region: row.region,
+        accepting_sessions: row.accepting_sessions === 1,
         status: row.status,
         last_seen_at: row.last_seen_at,
         metadata: JSON.parse(row.metadata_json) as ProviderMetadata
@@ -195,6 +196,21 @@ async function handle(request: Request, env: Env): Promise<Response> {
     ).bind(JSON.stringify(metadata), now, body.agent_id).run();
     if (!update.meta.changes) return json({ error: "provider_not_found" }, 404);
     return json({ status: "online", last_seen_at: now });
+  }
+
+  if (request.method === "POST" && path === "/api/agents/v1/provider/availability") {
+    let body: { agent_id?: unknown; accepting_sessions?: unknown };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    if (!validId(body.agent_id) || typeof body.accepting_sessions !== "boolean") {
+      return json({ error: "invalid_availability_request" }, 400);
+    }
+    if (!await authenticateProvider(request, env, body.agent_id)) return json({ error: "unauthorized_provider" }, 401);
+    const result = await env.DB.prepare(
+      "UPDATE providers SET accepting_sessions = ? WHERE provider_id = ? AND approved = 1 AND revoked = 0"
+    ).bind(body.accepting_sessions ? 1 : 0, body.agent_id).run();
+    if (!result.meta.changes) return json({ error: "provider_not_found" }, 404);
+    return json({ provider_id: body.agent_id, accepting_sessions: body.accepting_sessions, status: body.accepting_sessions ? "accepting" : "draining" });
   }
 
   if (request.method === "GET" && path === "/api/game-profiles") {
@@ -257,7 +273,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       ? await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ? AND approved = 1 AND revoked = 0 AND status = 'online' AND last_seen_at >= ?")
           .bind(body.provider_id, now - 45).first<{ provider_id: string }>()
       : await env.DB.prepare(
-          "SELECT p.provider_id FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE p.approved = 1 AND p.revoked = 0 AND p.status = 'online' AND p.last_seen_at >= ? GROUP BY p.provider_id ORDER BY COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
+          "SELECT p.provider_id FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE p.approved = 1 AND p.revoked = 0 AND p.accepting_sessions = 1 AND p.status = 'online' AND p.last_seen_at >= ? GROUP BY p.provider_id ORDER BY COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
         ).bind(now - 45).first<{ provider_id: string }>();
     if (!provider) return json({ error: "no_online_provider" }, 503);
 
