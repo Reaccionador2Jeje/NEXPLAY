@@ -3,6 +3,16 @@ name = "nexplay-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Outbound-only Incus host agent for the NEXPLAY cloud gaming platform"
+readme = "README.md"
+repository = "https://github.com/Reaccionador2Jeje/NEXPLAY"
+homepage = "https://github.com/Reaccionador2Jeje/NEXPLAY"
+keywords = ["cloud-gaming", "incus", "linux", "agent"]
+categories = ["command-line-utilities", "virtualization"]
+
+[[bin]]
+name = "nexplay-agent"
+path = "src/main.rs"
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
