@@ -1,0 +1,6 @@
+use serde::{Deserialize,Serialize}; use std::collections::HashMap; use time::OffsetDateTime; use uuid::Uuid;
+#[derive(Debug,Clone,Copy,Serialize,Deserialize)] #[serde(rename_all="lowercase")] pub enum Launcher { Steam, Epic, Other }
+#[derive(Debug,Clone,Serialize,Deserialize)] #[serde(rename_all="snake_case")] pub enum SessionState { Requested }
+#[derive(Debug,Clone,Serialize,Deserialize)] pub struct GameSession { pub id:String,pub game:String,pub launcher:Launcher,pub state:SessionState,pub created_at:String }
+#[derive(Default)] pub struct SessionStore { sessions:HashMap<String,GameSession> }
+impl SessionStore { pub fn create(&mut self,game:String,launcher:Launcher)->GameSession { let id=Uuid::new_v4().to_string(); let created_at=OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default(); let item=GameSession{id:id.clone(),game,launcher,state:SessionState::Requested,created_at}; self.sessions.insert(id,item.clone()); item } pub fn list(&self)->Vec<GameSession>{let mut v:Vec<_>=self.sessions.values().cloned().collect();v.sort_by(|a,b|a.created_at.cmp(&b.created_at));v} pub fn remove(&mut self,id:&str)->bool{self.sessions.remove(id).is_some()} }
