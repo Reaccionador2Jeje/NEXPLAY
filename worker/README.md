@@ -7,7 +7,7 @@
 3. Install dependencies and apply migrations: `npm install`, then `npm run db:migrate:remote`.
 4. Deploy: `npm run deploy`.
 
-The migration directory is applied in order. Do not deploy the Worker before applying migrations.
+The migration directory is applied in order (0001–0005). Do not deploy the Worker before applying migrations.
 
 ## Provider registration
 
@@ -37,7 +37,7 @@ curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/sessions" \
   -d '{"game_profile_id":"steam-example"}'
 ```
 
-The session records the selected profile and provisions its NELRoot instance. **The profile is metadata only in this release:** the agent does not launch Steam/Heroic or execute game processes, and no streaming endpoint is created.
+The session records the selected profile and provisions its NELRoot instance. The agent then selects a fixed Steam or Heroic executable inside the guest and passes only the validated App ID or slug. `launch_status` becomes `process_started` when NELRoot spawns the launcher process; this is not a game-ready signal. The executable must exist in the registered guest image. GPU access, guest network publishing, and Sunshine streaming remain unsupported.
 
 ## Session orchestration
 
@@ -47,10 +47,10 @@ Create a session and let the orchestrator choose the least-loaded online provide
 curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/sessions" \
   -H "Authorization: Bearer $NEXPLAY_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"game_id":"570"}'
+  -d '{"game_profile_id":"steam-example"}'
 ```
 
-Optionally pin it to a specific online provider with `{"game_id":"570","provider_id":"PROVIDER_ID"}`. The game ID is currently recorded as metadata; this milestone provisions a NELRoot instance but does not launch the game or establish streaming.
+Optionally pin it to a specific online provider with `{"game_profile_id":"steam-example","provider_id":"PROVIDER_ID"}`. A successful session start means the guest launcher process was spawned; it does not confirm game readiness or streaming.
 
 Lifecycle: `provisioning` → `ready` → `stopping` → `stopped`. Provisioning failures become `failed`; failed stop operations return the session to `ready`. List sessions with `GET /api/control/sessions`; stop a ready session with `POST /api/control/sessions/{session_id}/stop`. Both require the admin bearer token.
 
@@ -76,7 +76,7 @@ Supported commands:
 
 The NELRoot agent further restricts suffixes to lowercase letters, digits and hyphens. Unknown fields and command types are rejected. There is intentionally no shell/exec command.
 
-The agent polls `GET /api/agents/v1/commands/next?agent_id=PROVIDER_ID` with its provider bearer token. The Worker atomically leases one command for 60 seconds; an expired lease can be retried, up to five attempts. An empty queue returns HTTP 204. The agent reports `succeeded` or `failed` to `POST /api/agents/v1/commands/{command_id}/result`.
+The orchestrator internally queues `create_game_instance` for sessions; this command is not exposed through the generic admin command endpoint. The agent polls `GET /api/agents/v1/commands/next?agent_id=PROVIDER_ID` with its provider bearer token. The Worker atomically leases one command for 60 seconds; an expired lease can be retried, up to five attempts. An empty queue returns HTTP 204. The agent reports `succeeded` or `failed` to `POST /api/agents/v1/commands/{command_id}/result`.
 
 ## Endpoints
 
