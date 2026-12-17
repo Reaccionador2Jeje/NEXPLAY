@@ -39,7 +39,7 @@ fn gateway_url() -> Result<Url, String> {
     if url.scheme() != "https" && !local_http {
         return Err("gateway URL must use HTTPS (HTTP is allowed only for localhost testing)".into());
     }
-    if url.username() != "" || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
         return Err("gateway URL must not contain credentials, query parameters or fragments".into());
     }
     if !url.path().ends_with('/') {
@@ -136,7 +136,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    if required("NEXPLAY_AGENT_TOKEN").map_or(true, |value| value.len() < 32) {
+    if !matches!(required("NEXPLAY_AGENT_TOKEN"), Ok(value) if value.len() >= 32) {
         tracing::error!("NEXPLAY_AGENT_TOKEN must contain at least 32 characters");
         std::process::exit(2);
     }
