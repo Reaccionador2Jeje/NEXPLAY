@@ -1,6 +1,6 @@
 use nelroot::core::{
     service_manager::{ServiceRuntime, ServiceState},
-    service_manifest::ServiceManifest,
+    service_manifest::{RestartPolicy, ServiceManifest},
 };
 use serde::Serialize;
 use std::{collections::BTreeSet, env, fs};
@@ -93,6 +93,51 @@ impl ProviderRuntime {
         Ok(to_instance(name, status.state))
     }
 
+    /// Create an isolated NELRoot environment and start one allowlisted game
+    /// launcher inside it. Only fixed guest executable paths and validated IDs
+    /// are accepted; no host shell or user-supplied executable is involved.
+    pub fn create_game(
+        &mut self,
+        suffix: &str,
+        launcher: &str,
+        launch_target: &str,
+    ) -> Result<Instance, String> {
+        if !valid_suffix(suffix) {
+            return Err("invalid NEXPLAY instance name".into());
+        }
+        let (command, args) = match launcher {
+            "steam" if valid_steam_app_id(launch_target) => (
+                "/usr/bin/steam",
+                vec!["-applaunch".to_owned(), launch_target.to_owned()],
+            ),
+            "heroic" if valid_heroic_slug(launch_target) => (
+                "/usr/bin/heroic",
+                vec!["run".to_owned(), launch_target.to_owned()],
+            ),
+            "steam" | "heroic" => return Err("invalid game launch target".into()),
+            _ => return Err("unsupported game launcher".into()),
+        };
+
+        let name = format!("{PREFIX}{suffix}");
+        if self.registered.contains(&name) && !self.deleted.contains(&name) {
+            return Err("NEXPLAY instance already exists".into());
+        }
+
+        let mut manifest = self.manifest.clone();
+        let service = manifest.services.first_mut()
+            .ok_or_else(|| "provider manifest has no service".to_owned())?;
+        service.command = command.to_owned();
+        service.args = args;
+        service.restart = RestartPolicy::Never;
+        manifest.validate()?;
+
+        self.runtime.register_manifest(&name, &self.image, &manifest)?;
+        self.registered.insert(name.clone());
+        self.deleted.remove(&name);
+        let status = self.runtime.start(&name, &self.service_name)?;
+        Ok(to_instance(name, status.state))
+    }
+
     pub fn delete(&mut self, name: &str) -> Result<(), String> {
         let Some(suffix) = name.strip_prefix(PREFIX) else {
             return Err("invalid NEXPLAY instance name".into());
@@ -118,6 +163,18 @@ fn valid_image_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn valid_steam_app_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 12 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn valid_heroic_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
 }
 
 fn valid_suffix(value: &str) -> bool {
@@ -148,6 +205,16 @@ mod tests {
         assert!(!valid_suffix("Session"));
         assert!(!valid_suffix("-bad"));
         assert!(!valid_suffix("bad-"));
+    }
+
+    #[test]
+    fn game_targets_are_strictly_validated() {
+        assert!(valid_steam_app_id("570"));
+        assert!(!valid_steam_app_id("570;id"));
+        assert!(!valid_steam_app_id("../steam"));
+        assert!(valid_heroic_slug("my-game"));
+        assert!(!valid_heroic_slug("../game"));
+        assert!(!valid_heroic_slug("My Game"));
     }
 
     #[test]
