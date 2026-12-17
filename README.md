@@ -7,31 +7,60 @@ AtDev's Linux-based cloud gaming platform: run games on GPU-equipped Linux hosts
 - Rust HTTP control plane with health, runtime diagnostics, streaming diagnostics and session endpoints.
 - Steam game launch through a numeric Steam App ID.
 - Epic library launch through Heroic using a validated game slug.
-- Session process tracking; deleting a session stops its launcher process.
-- Incus infrastructure adapter: inspect Incus, list NEXPLAY-managed VMs, create and delete managed VMs.
+- Session process tracking; deleting a session stops the tracked launcher process.
+- Incus infrastructure adapter in the server.
+- Rust host agent with authenticated outbound polling and a strict command allowlist.
 - Debian/Ubuntu host installer for Steam, Heroic and Sunshine via Flatpak.
-- User-level Sunshine systemd service.
-- GitHub Actions CI and tagged Linux server releases for x86_64 and aarch64.
+- GitHub Actions CI and tagged Linux server/agent releases for x86_64 and aarch64.
 
-This is an early single-host MVP, **not yet a public multi-user cloud gaming service**. It does not provide GPU scheduling, multi-host orchestration, user isolation, billing, or finished Android/desktop applications. Session metadata is in memory and resets when the server restarts.
+This is an early infrastructure prototype, **not yet a public multi-user cloud gaming service**. It does not provide GPU scheduling, multi-host orchestration, user isolation, billing, or finished Android/desktop applications. Session metadata is in memory and resets when the server restarts.
+
+## Host agent
+
+The agent runs on an Incus host and opens outbound HTTPS requests to the NEXPLAY gateway. It does not expose an inbound port and never exposes the Incus Unix socket. The gateway protocol implemented by the agent is:
+
+- `GET /api/agents/v1/commands/next?agent_id=HOST_ID` — returns HTTP 204 when no command is queued, or a JSON command envelope.
+- `POST /api/agents/v1/commands/{command_id}/result` — reports the command result.
+
+Command envelope format:
+
+```json
+{
+  "command_id": "unique-command-id",
+  "command": { "type": "ping" }
+}
+```
+
+Allowed command types are `ping`, `list_instances`, `create_instance` with a validated suffix, and `delete_instance` with a `nexplay-*` name. The agent does not accept shell commands, arbitrary Incus arguments, image names or profiles from the gateway. Create operations use the locally configured image and profile.
+
+Build and configure:
+
+```sh
+cargo build --release -p nexplay-agent
+
+export NEXPLAY_GATEWAY_URL='https://your-worker.example.workers.dev/'
+export NEXPLAY_AGENT_ID='copi-host-01'
+export NEXPLAY_AGENT_TOKEN='use-a-random-secret-of-at-least-32-characters'
+export NEXPLAY_INCUS_IMAGE='images:debian/13'
+export NEXPLAY_INCUS_PROFILE='default'
+
+./target/release/nexplay-agent
+```
+
+For local protocol development only, the agent permits plain HTTP when the gateway host is localhost or a loopback IP. Production endpoints must use HTTPS. Store the agent token in a root-readable environment file or secret manager; do not commit it.
+
+Optional `NEXPLAY_POLL_INTERVAL_SECS` accepts 2–60 seconds and defaults to 5. The gateway must authenticate each agent token, bind it to one agent ID, queue commands, and implement the protocol above. **The Cloudflare Worker and D1 command queue are not implemented yet**, so the agent cannot connect to a production gateway at this stage.
 
 ## Incus host setup
 
-Install and initialize Incus on a Linux host using the official Incus documentation. Keep the Incus Unix socket local to the host: **never expose it directly to the public internet**. Run NEXPLAY on the same host with an account that has only the Incus permissions it needs.
+Install and initialize Incus on a Linux host using the official Incus documentation. Keep the Incus Unix socket local to the host. Run the agent under a dedicated OS account with only the Incus permissions it needs.
 
-Configure a trusted image alias and profile on that host:
+The server-side adapter is also available for local development. Configure a trusted image alias and profile:
 
 ```sh
 export NEXPLAY_API_TOKEN='replace-with-a-long-random-secret'
 export NEXPLAY_INCUS_IMAGE='images:debian/13'
 export NEXPLAY_INCUS_PROFILE='default'
-```
-
-The adapter only launches virtual machines from the configured image and profile. The API accepts a short instance suffix; it prepends `nexplay-` and only manages instances with that prefix. It never accepts arbitrary shell commands, image names, profiles or Incus arguments from API clients.
-
-Start the control plane:
-
-```sh
 NEXPLAY_BIND=127.0.0.1:8787 cargo run --release -p nexplay-server
 ```
 
@@ -48,22 +77,13 @@ Infrastructure endpoints always require `Authorization: Bearer $NEXPLAY_API_TOKE
 - `DELETE /api/v1/infrastructure/incus/instances/{name}` — force-delete a NEXPLAY-managed instance.
 - `GET /api/v1/sessions`
 - `POST /api/v1/sessions` JSON:
-  - Steam: `{"game":"570","launcher":"steam"}` (game is the numeric Steam App ID)
-  - Epic via Heroic: `{"game":"game-slug","launcher":"epic"}` (use the installed Heroic game's launch slug)
+  - Steam: `{"game":"570","launcher":"steam"}` (numeric Steam App ID)
+  - Epic via Heroic: `{"game":"game-slug","launcher":"epic"}` (installed Heroic launch slug)
 - `DELETE /api/v1/sessions/{id}` stops the tracked launcher process.
 
-Example:
+## Cloud architecture
 
-```sh
-curl -H "Authorization: Bearer $NEXPLAY_API_TOKEN" \
-  http://127.0.0.1:8787/api/v1/infrastructure/incus
-```
-
-The server starts Steam with `steam -applaunch APP_ID` or its Flatpak equivalent. Epic sessions are handed to Heroic through its `heroic://launch/SLUG` URI. The `other` launcher is intentionally disabled until a sandboxed execution model exists. No shell is used to build launch commands.
-
-## Planned cloud control plane
-
-Cloudflare Workers is intended to become the public API/authentication gateway; D1 will hold durable account and orchestration metadata; Tigris will store user-owned configuration and platform artifacts. A small authenticated host agent will connect outward from each Incus host to the gateway and invoke this local adapter. That agent and Workers integration are **not implemented yet**. Do not route public requests directly to the Incus socket.
+Cloudflare Workers is intended to become the public API/authentication gateway; D1 will hold durable account, host and command-queue metadata; Tigris will store user-owned configuration and platform artifacts. The host agent connects outward and executes only the allowlisted operations above.
 
 Tigris is object storage, not a game host. NEXPLAY still needs GPU-capable Linux machines, supported drivers, adequate network bandwidth and a secure streaming path. Incus is open-source infrastructure software, not a free cloud provider: it manages hardware you operate or rent.
 
@@ -78,11 +98,11 @@ Requires Debian/Ubuntu, a graphical session, supported GPU/driver and Flatpak. C
 
 ## Compatibility and safety
 
-Game anti-cheat support depends on each publisher and may not work in virtualized/cloud environments. NEXPLAY does not bypass anti-cheat. Never put Steam/Epic passwords in configuration or logs. Protect Sunshine's web UI and use TLS for remote connections. Do not expose this early process manager to untrusted users: it is not yet a per-user sandbox.
+Game anti-cheat support depends on each publisher and may not work in virtualized/cloud environments. NEXPLAY does not bypass anti-cheat. Never put Steam/Epic passwords in configuration or logs. Protect Sunshine's web UI and use TLS for remote connections. This prototype is not yet a per-user sandbox.
 
 ## Releases
 
-Push a tag such as `v0.1.0` to build Linux server archives and publish a GitHub Release. CI checks formatting, compilation, Clippy and tests.
+Push a tag such as `v0.1.0` to build Linux server and agent archives for x86_64 and aarch64. CI checks formatting, compilation, Clippy and tests.
 
 ## License
 
