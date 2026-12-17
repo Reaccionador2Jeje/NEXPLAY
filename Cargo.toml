@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["server", "agent"]
+members = ["server", "agent", "cli"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "BSD-3-Clause"
