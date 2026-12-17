@@ -40,9 +40,9 @@ async function authenticateProvider(request: Request, env: Env, providerId: stri
   const token = bearer(request);
   if (!token || token.length < 32) return false;
   const row = await env.DB.prepare(
-    "SELECT token_hash FROM providers WHERE provider_id = ?"
-  ).bind(providerId).first<{ token_hash: string }>();
-  if (!row) return false;
+    "SELECT token_hash, approved, revoked FROM providers WHERE provider_id = ?"
+  ).bind(providerId).first<{ token_hash: string; approved: number; revoked: number }>();
+  if (!row || row.approved !== 1 || row.revoked !== 0) return false;
   return (await sha256(token)) === row.token_hash;
 }
 
@@ -81,16 +81,82 @@ async function handle(request: Request, env: Env): Promise<Response> {
     }, 201);
   }
 
+  if (request.method === "POST" && path === "/api/community/providers/register") {
+    let body: { label?: unknown; region?: unknown; terms_accepted?: unknown };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    const label = typeof body.label === "string" ? body.label.trim() : "";
+    const allowedRegions = ["unknown", "south-america", "north-america", "europe", "africa", "asia", "oceania"];
+    const region = typeof body.region === "string" && allowedRegions.includes(body.region) ? body.region : "unknown";
+    if (!label || label.length > 80 || body.terms_accepted !== true) {
+      return json({ error: "label_required_and_terms_must_be_accepted" }, 400);
+    }
+    const ip = request.headers.get("cf-connecting-ip");
+    if (!ip) return json({ error: "client_address_unavailable" }, 400);
+    const now = Math.floor(Date.now() / 1000);
+    const ipHash = await sha256(ip);
+    const rate = await env.DB.prepare(
+      "INSERT INTO provider_registration_limits (ip_hash, window_started_at, request_count) VALUES (?, ?, 1) ON CONFLICT(ip_hash) DO UPDATE SET window_started_at = CASE WHEN provider_registration_limits.window_started_at <= ? THEN excluded.window_started_at ELSE provider_registration_limits.window_started_at END, request_count = CASE WHEN provider_registration_limits.window_started_at <= ? THEN 1 ELSE provider_registration_limits.request_count + 1 END RETURNING request_count"
+    ).bind(ipHash, now, now - 3600, now - 3600).first<{ request_count: number }>();
+    if (!rate || rate.request_count > 3) return json({ error: "registration_rate_limited" }, 429);
+
+    const providerId = crypto.randomUUID().replaceAll("-", "");
+    const token = randomToken();
+    await env.DB.prepare(
+      "INSERT INTO providers (provider_id, label, token_hash, metadata_json, status, created_at, approved, revoked, region) VALUES (?, ?, ?, '{}', 'offline', ?, 0, 0, ?)"
+    ).bind(providerId, label, await sha256(token), now, region).run();
+    return json({
+      provider_id: providerId,
+      label,
+      region,
+      token,
+      status: "pending_approval",
+      note: "Save this token securely. It is shown only once. An administrator must approve this node before it can heartbeat or receive work."
+    }, 201);
+  }
+
+  if (request.method === "GET" && path === "/api/admin/providers/pending") {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) return json({ error: "unauthorized" }, 401);
+    const result = await env.DB.prepare(
+      "SELECT provider_id, label, region, created_at FROM providers WHERE approved = 0 AND revoked = 0 ORDER BY created_at ASC"
+    ).all();
+    return json({ providers: result.results || [] });
+  }
+
+  const approveMatch = path.match(/^\/api\/admin\/providers\/([A-Za-z0-9_-]{1,80})\/approve$/);
+  if (request.method === "POST" && approveMatch) {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) return json({ error: "unauthorized" }, 401);
+    const result = await env.DB.prepare(
+      "UPDATE providers SET approved = 1 WHERE provider_id = ? AND revoked = 0 AND approved = 0"
+    ).bind(approveMatch[1]).run();
+    if (!result.meta.changes) return json({ error: "pending_provider_not_found" }, 404);
+    return json({ provider_id: approveMatch[1], status: "approved" });
+  }
+
+  const revokeMatch = path.match(/^\/api\/admin\/providers\/([A-Za-z0-9_-]{1,80})\/revoke$/);
+  if (request.method === "POST" && revokeMatch) {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) return json({ error: "unauthorized" }, 401);
+    const result = await env.DB.prepare(
+      "UPDATE providers SET revoked = 1, status = 'offline' WHERE provider_id = ? AND revoked = 0"
+    ).bind(revokeMatch[1]).run();
+    if (!result.meta.changes) return json({ error: "provider_not_found" }, 404);
+    return json({ provider_id: revokeMatch[1], status: "revoked" });
+  }
+
   if (request.method === "GET" && path === "/api/providers") {
     const cutoff = Math.floor(Date.now() / 1000) - 45;
-    await env.DB.prepare("UPDATE providers SET status = 'offline' WHERE last_seen_at IS NULL OR last_seen_at < ?").bind(cutoff).run();
+    await env.DB.prepare("UPDATE providers SET status = 'offline' WHERE approved = 1 AND revoked = 0 AND (last_seen_at IS NULL OR last_seen_at < ?)").bind(cutoff).run();
     const result = await env.DB.prepare(
-      "SELECT provider_id, label, metadata_json, status, last_seen_at FROM providers ORDER BY status DESC, last_seen_at DESC"
-    ).all<{ provider_id: string; label: string; metadata_json: string; status: string; last_seen_at: number | null }>();
+      "SELECT provider_id, label, region, metadata_json, status, last_seen_at FROM providers WHERE approved = 1 AND revoked = 0 ORDER BY status DESC, last_seen_at DESC"
+    ).all<{ provider_id: string; label: string; region: string; metadata_json: string; status: string; last_seen_at: number | null }>();
     return json({
       providers: (result.results || []).map((row) => ({
         provider_id: row.provider_id,
         label: row.label,
+        region: row.region,
         status: row.status,
         last_seen_at: row.last_seen_at,
         metadata: JSON.parse(row.metadata_json) as ProviderMetadata
@@ -125,7 +191,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
     const now = Math.floor(Date.now() / 1000);
     const update = await env.DB.prepare(
-      "UPDATE providers SET metadata_json = ?, status = 'online', last_seen_at = ? WHERE provider_id = ?"
+      "UPDATE providers SET metadata_json = ?, status = 'online', last_seen_at = ? WHERE provider_id = ? AND approved = 1 AND revoked = 0"
     ).bind(JSON.stringify(metadata), now, body.agent_id).run();
     if (!update.meta.changes) return json({ error: "provider_not_found" }, 404);
     return json({ status: "online", last_seen_at: now });
@@ -188,10 +254,10 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
     const now = Math.floor(Date.now() / 1000);
     const provider = body.provider_id
-      ? await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ? AND status = 'online' AND last_seen_at >= ?")
+      ? await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ? AND approved = 1 AND revoked = 0 AND status = 'online' AND last_seen_at >= ?")
           .bind(body.provider_id, now - 45).first<{ provider_id: string }>()
       : await env.DB.prepare(
-          "SELECT p.provider_id FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE p.status = 'online' AND p.last_seen_at >= ? GROUP BY p.provider_id ORDER BY COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
+          "SELECT p.provider_id FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE p.approved = 1 AND p.revoked = 0 AND p.status = 'online' AND p.last_seen_at >= ? GROUP BY p.provider_id ORDER BY COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
         ).bind(now - 45).first<{ provider_id: string }>();
     if (!provider) return json({ error: "no_online_provider" }, 503);
 
