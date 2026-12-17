@@ -1,4 +1,4 @@
-mod incus;
+mod nelroot;
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ fn valid_agent_id(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-async fn poll_once(client: &Client, base: &Url, agent_id: &str) -> Result<(), String> {
+async fn poll_once(client: &Client, base: &Url, agent_id: &str, provider: &mut nelroot::ProviderRuntime) -> Result<(), String> {
     let token = required("NEXPLAY_AGENT_TOKEN")?;
     let poll_url = base.join("api/agents/v1/commands/next")
         .map_err(|error| error.to_string())?;
@@ -80,7 +80,7 @@ async fn poll_once(client: &Client, base: &Url, agent_id: &str) -> Result<(), St
         return Err("gateway returned an invalid command ID".into());
     }
 
-    let execution = execute(envelope.command).await;
+    let execution = execute(envelope.command, provider);
     let payload = match execution {
         Ok(value) => CommandResult { status: "succeeded", result: Some(value), error: None },
         Err(error) => CommandResult { status: "failed", result: None, error: Some(error) },
@@ -98,19 +98,19 @@ async fn poll_once(client: &Client, base: &Url, agent_id: &str) -> Result<(), St
     Ok(())
 }
 
-async fn execute(command: AgentCommand) -> Result<serde_json::Value, String> {
+fn execute(command: AgentCommand, provider: &mut nelroot::ProviderRuntime) -> Result<serde_json::Value, String> {
     match command {
         AgentCommand::Ping => Ok(serde_json::json!({"status":"online"})),
         AgentCommand::ListInstances => {
-            let items = incus::list().await.map_err(incus::error_text)?;
+            let items = provider.list()?;
             serde_json::to_value(items).map_err(|error| error.to_string())
         }
         AgentCommand::CreateInstance { name } => {
-            let item = incus::create(&name).await.map_err(incus::error_text)?;
+            let item = provider.create(&name)?;
             serde_json::to_value(item).map_err(|error| error.to_string())
         }
         AgentCommand::DeleteInstance { name } => {
-            incus::delete(&name).await.map_err(incus::error_text)?;
+            provider.delete(&name)?;
             Ok(serde_json::json!({"deleted":name}))
         }
     }
@@ -141,6 +141,14 @@ async fn main() {
         std::process::exit(2);
     }
 
+    let mut provider = match nelroot::ProviderRuntime::from_env() {
+        Ok(provider) => provider,
+        Err(error) => {
+            tracing::error!(%error, "invalid NELRoot provider configuration");
+            std::process::exit(2);
+        }
+    };
+
     let interval = env::var("NEXPLAY_POLL_INTERVAL_SECS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (2..=60).contains(value)).unwrap_or(5);
@@ -153,7 +161,7 @@ async fn main() {
     let mut ticker = tokio::time::interval(Duration::from_secs(interval));
     loop {
         ticker.tick().await;
-        if let Err(error) = poll_once(&client, &base, &agent_id).await {
+        if let Err(error) = poll_once(&client, &base, &agent_id, &mut provider).await {
             tracing::warn!(%error, "agent poll cycle failed");
         }
     }

@@ -8,8 +8,8 @@ AtDev's Linux-based cloud gaming platform: run games on GPU-equipped Linux hosts
 - Steam game launch through a numeric Steam App ID.
 - Epic library launch through Heroic using a validated game slug.
 - Session process tracking; deleting a session stops the tracked launcher process.
-- Incus infrastructure adapter in the server.
-- Rust host agent with authenticated outbound polling and a strict command allowlist.
+- Optional legacy Incus infrastructure adapter in the local server API.
+- Rust host agent with native NELRoot library integration, authenticated outbound polling and a strict command allowlist.
 - Debian/Ubuntu host installer for Steam, Heroic and Sunshine via Flatpak.
 - GitHub Actions CI and tagged Linux server/agent releases for x86_64 and aarch64.
 
@@ -17,7 +17,7 @@ This is an early infrastructure prototype, **not yet a public multi-user cloud g
 
 ## Host agent
 
-The agent runs on an Incus host and opens outbound HTTPS requests to the NEXPLAY gateway. It does not expose an inbound port and never exposes the Incus Unix socket. The gateway protocol implemented by the agent is:
+The agent runs on a Linux provider host with NELRoot configured and opens outbound HTTPS requests to the NEXPLAY gateway. It links the NELRoot Rust library directly; it does not spawn the NELRoot CLI, invoke Incus, expose an inbound port, or expose a runtime control socket. The gateway protocol implemented by the agent is:
 
 - `GET /api/agents/v1/commands/next?agent_id=HOST_ID` — returns HTTP 204 when no command is queued, or a JSON command envelope.
 - `POST /api/agents/v1/commands/{command_id}/result` — reports the command result.
@@ -31,7 +31,7 @@ Command envelope format:
 }
 ```
 
-Allowed command types are `ping`, `list_instances`, `create_instance` with a validated suffix, and `delete_instance` with a `nexplay-*` name. The agent does not accept shell commands, arbitrary Incus arguments, image names or profiles from the gateway. Create operations use the locally configured image and profile.
+Allowed command types are `ping`, `list_instances`, `create_instance` with a validated suffix, and `delete_instance` with a `nexplay-*` name. The agent does not accept shell commands, arbitrary arguments, image names, profiles, mounts or environment variables from the gateway. Create operations use a locally registered NELRoot image and a provider-owned TOML service manifest.
 
 Build and configure:
 
@@ -47,7 +47,7 @@ export NEXPLAY_INCUS_PROFILE='default'
 ./target/release/nexplay-agent
 ```
 
-For local protocol development only, the agent permits plain HTTP when the gateway host is localhost or a loopback IP. Production endpoints must use HTTPS. Store the agent token in a root-readable environment file or secret manager; do not commit it.
+For local protocol development only, the agent permits plain HTTP when the gateway host is localhost or a loopback IP. Production endpoints must use HTTPS. Run the agent as an unprivileged host user (NELRoot rejects host UID 0). The image name must already exist in that user’s NELRoot catalog. Store the agent token in a protected environment file or secret manager; do not commit it.
 
 Optional `NEXPLAY_POLL_INTERVAL_SECS` accepts 2–60 seconds and defaults to 5. The gateway must authenticate each agent token, bind it to one agent ID, queue commands, and implement the protocol above. **The Cloudflare Worker and D1 command queue are not implemented yet**, so the agent cannot connect to a production gateway at this stage.
 
@@ -85,7 +85,7 @@ Infrastructure endpoints always require `Authorization: Bearer $NEXPLAY_API_TOKE
 
 Cloudflare Workers is intended to become the public API/authentication gateway; D1 will hold durable account, host and command-queue metadata; Tigris will store user-owned configuration and platform artifacts. The host agent connects outward and executes only the allowlisted operations above.
 
-Tigris is object storage, not a game host. NEXPLAY still needs GPU-capable Linux machines, supported drivers, adequate network bandwidth and a secure streaming path. Incus is open-source infrastructure software, not a free cloud provider: it manages hardware you operate or rent.
+Tigris is object storage, not a game host. NEXPLAY still needs GPU-capable Linux machines, supported drivers, adequate network bandwidth and a secure streaming path. NELRoot is open-source runtime software, not a free cloud provider: community providers supply the physical hardware. The current NELRoot service runtime does not yet publish guest networking or pass through gaming GPUs/devices, so this integration is an experimental execution backend rather than a playable cloud-gaming stack.
 
 ## Install gaming host components
 
@@ -106,7 +106,7 @@ The workspace contains two independently publishable crates:
 
 | Crate | Executable | Purpose |
 |---|---|---|
-| `nexplay-agent` | `nexplay-agent` | Outbound Incus host agent. |
+| `nexplay-agent` | `nexplay-agent` | Outbound Linux provider agent with native NELRoot integration. |
 | `nexplay-cli` | `nexplay` | CLI for configuration, diagnostics, instances and game sessions. |
 
 Install from a cloned repository:
