@@ -1,0 +1,160 @@
+mod incus;
+
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use std::{env, time::Duration};
+use url::Url;
+
+#[derive(Debug, Deserialize)]
+struct CommandEnvelope {
+    command_id: String,
+    command: AgentCommand,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AgentCommand {
+    Ping,
+    ListInstances,
+    CreateInstance { name: String },
+    DeleteInstance { name: String },
+}
+
+#[derive(Serialize)]
+struct CommandResult {
+    status: &'static str,
+    result: Option<serde_json::Value>,
+    error: Option<String>,
+}
+
+fn required(name: &str) -> Result<String, String> {
+    env::var(name).map_err(|_| format!("missing required environment variable {name}"))
+}
+
+fn gateway_url() -> Result<Url, String> {
+    let raw = required("NEXPLAY_GATEWAY_URL")?;
+    let mut url = Url::parse(&raw).map_err(|error| format!("invalid NEXPLAY_GATEWAY_URL: {error}"))?;
+    let local_http = url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
+    if url.scheme() != "https" && !local_http {
+        return Err("gateway URL must use HTTPS (HTTP is allowed only for localhost testing)".into());
+    }
+    if url.username() != "" || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Err("gateway URL must not contain credentials, query parameters or fragments".into());
+    }
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    Ok(url)
+}
+
+fn valid_agent_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+async fn poll_once(client: &Client, base: &Url, agent_id: &str) -> Result<(), String> {
+    let token = required("NEXPLAY_AGENT_TOKEN")?;
+    let poll_url = base.join("api/agents/v1/commands/next")
+        .map_err(|error| error.to_string())?;
+    let response = client.get(poll_url)
+        .bearer_auth(&token)
+        .query(&[("agent_id", agent_id)])
+        .send().await.map_err(|error| format!("gateway poll failed: {error}"))?;
+
+    if response.status() == StatusCode::NO_CONTENT {
+        return Ok(());
+    }
+    if !response.status().is_success() {
+        return Err(format!("gateway poll returned {}", response.status()));
+    }
+
+    let envelope: CommandEnvelope = response.json().await
+        .map_err(|error| format!("invalid command response: {error}"))?;
+    if envelope.command_id.is_empty()
+        || envelope.command_id.len() > 128
+        || !envelope.command_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("gateway returned an invalid command ID".into());
+    }
+
+    let execution = execute(envelope.command).await;
+    let payload = match execution {
+        Ok(value) => CommandResult { status: "succeeded", result: Some(value), error: None },
+        Err(error) => CommandResult { status: "failed", result: None, error: Some(error) },
+    };
+
+    let result_url = base.join(&format!("api/agents/v1/commands/{}/result", envelope.command_id))
+        .map_err(|error| error.to_string())?;
+    let response = client.post(result_url)
+        .bearer_auth(token)
+        .json(&payload)
+        .send().await.map_err(|error| format!("could not report command result: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("gateway result endpoint returned {}", response.status()));
+    }
+    Ok(())
+}
+
+async fn execute(command: AgentCommand) -> Result<serde_json::Value, String> {
+    match command {
+        AgentCommand::Ping => Ok(serde_json::json!({"status":"online"})),
+        AgentCommand::ListInstances => {
+            let items = incus::list().await.map_err(incus::error_text)?;
+            serde_json::to_value(items).map_err(|error| error.to_string())
+        }
+        AgentCommand::CreateInstance { name } => {
+            let item = incus::create(&name).await.map_err(incus::error_text)?;
+            serde_json::to_value(item).map_err(|error| error.to_string())
+        }
+        AgentCommand::DeleteInstance { name } => {
+            incus::delete(&name).await.map_err(incus::error_text)?;
+            Ok(serde_json::json!({"deleted":name}))
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let base = match gateway_url() {
+        Ok(url) => url,
+        Err(error) => {
+            tracing::error!(%error, "invalid agent configuration");
+            std::process::exit(2);
+        }
+    };
+    let agent_id = match required("NEXPLAY_AGENT_ID") {
+        Ok(value) if valid_agent_id(&value) => value,
+        _ => {
+            tracing::error!("NEXPLAY_AGENT_ID is missing or invalid");
+            std::process::exit(2);
+        }
+    };
+    if required("NEXPLAY_AGENT_TOKEN").map_or(true, |value| value.len() < 32) {
+        tracing::error!("NEXPLAY_AGENT_TOKEN must contain at least 32 characters");
+        std::process::exit(2);
+    }
+
+    let interval = env::var("NEXPLAY_POLL_INTERVAL_SECS")
+        .ok().and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (2..=60).contains(value)).unwrap_or(5);
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("NEXPLAY-Agent/", env!("CARGO_PKG_VERSION")))
+        .build().expect("HTTP client initialization failed");
+
+    tracing::info!(%agent_id, poll_interval_secs = interval, "NEXPLAY host agent started");
+    let mut ticker = tokio::time::interval(Duration::from_secs(interval));
+    loop {
+        ticker.tick().await;
+        if let Err(error) = poll_once(&client, &base, &agent_id).await {
+            tracing::warn!(%error, "agent poll cycle failed");
+        }
+    }
+}
