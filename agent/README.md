@@ -1,6 +1,6 @@
 # NEXPLAY Node Agent
 
-The outbound-only Rust agent for NEXPLAY Incus hosts.
+The outbound-only Rust agent for NEXPLAY Linux providers. It integrates the NELRoot Rust library directly; it does not invoke the NELRoot CLI or Incus.
 
 ## Install
 
@@ -20,7 +20,32 @@ The executable is `nexplay-agent`.
 
 ## Configure
 
-Set `NEXPLAY_GATEWAY_URL`, `NEXPLAY_AGENT_ID` and `NEXPLAY_AGENT_TOKEN`. Configure `NEXPLAY_INCUS_IMAGE` and optionally `NEXPLAY_INCUS_PROFILE` on the host. See the repository README for the full protocol and security model.
+The provider host must be Linux, run the agent as an unprivileged user, and have a NELRoot image already registered in that user's NELRoot image catalog.
+
+Set these variables:
+
+- `NEXPLAY_GATEWAY_URL`: NEXPLAY HTTPS gateway URL.
+- `NEXPLAY_AGENT_ID`: provider identifier.
+- `NEXPLAY_AGENT_TOKEN`: provider token (at least 32 characters).
+- `NEXPLAY_NELROOT_IMAGE`: locally registered NELRoot image name.
+- `NEXPLAY_NELROOT_MANIFEST`: path to a provider-owned TOML service manifest.
+
+The manifest is validated by NELRoot and must define exactly one service for each NEXPLAY instance. The gateway can request an instance name, but cannot send commands, arguments, image references, mounts, or environment variables.
+
+Example manifest shape (the executable must exist inside the selected image):
+
+```toml
+schema_version = 1
+
+[[services]]
+name = "session"
+command = "/usr/bin/example-service"
+args = []
+working_directory = "/"
+restart = "never"
+```
+
+The current NELRoot runtime uses private user, mount, PID and network namespaces. Guest networking is not published, GPU/device access is not implemented, and the service supervisor is in-process. Stopping the agent stops the services it owns. This is an experimental runtime integration, not yet a production cloud-gaming sandbox.
 
 The production Cloudflare Worker/D1 gateway is not implemented yet, so a published agent binary alone does not provide remote node management.
 
