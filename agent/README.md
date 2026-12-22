@@ -47,7 +47,19 @@ restart = "never"
 
 The current NELRoot runtime uses private user, mount, PID and network namespaces. Guest networking is not published, GPU/device access is not implemented, and the service supervisor is in-process. Stopping the agent stops the services it owns. This is an experimental runtime integration, not yet a production cloud-gaming sandbox.
 
-The Worker provider registry and durable command queue are in `worker/`. It leases one allowlisted command at a time for 60 seconds and retries abandoned leases up to five attempts. Results are posted automatically by the agent. The supported command types are `ping`, `list_instances`, `create_instance` and `delete_instance`; arbitrary shell execution is not supported.
+## Game launch commands
+
+The gateway can queue a `create_game_instance` command only through the session orchestrator. The agent accepts two fixed guest launchers:
+
+- Steam: `/usr/bin/steam -applaunch <numeric-app-id>`
+- Heroic: `/usr/bin/heroic run <validated-game-slug>`
+
+The executable path is selected by the agent, never supplied by the gateway. Steam targets must contain only 1–12 digits. Heroic targets must be lowercase slugs of up to 64 characters. The selected launcher must already exist inside the provider's registered NELRoot image; otherwise provisioning reports a failed command. No host shell is invoked and no arbitrary executable or argument list is accepted.
+
+A successful command means NELRoot spawned the launcher process inside its rootless guest service. It does **not** prove that the game finished loading, that the game is compatible, or that video/audio streaming is available. GPU/device access and guest network publishing remain unsupported.
+
+
+The Worker provider registry and durable command queue are in `worker/`. It leases one allowlisted command at a time for 60 seconds and retries abandoned leases up to five attempts. Results are posted automatically by the agent. The supported command types are `ping`, `list_instances`, `create_instance`, orchestrator-only `create_game_instance` and `delete_instance`; arbitrary shell execution is not supported.
 
 ## License
 
