@@ -131,17 +131,57 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json({ status: "online", last_seen_at: now });
   }
 
+  if (request.method === "GET" && path === "/api/game-profiles") {
+    const result = await env.DB.prepare(
+      "SELECT profile_id, name, launcher, launch_target, created_at FROM game_profiles WHERE enabled = 1 ORDER BY name ASC"
+    ).all();
+    return json({ profiles: result.results || [] });
+  }
+
+  if (request.method === "POST" && path === "/api/control/game-profiles") {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    let body: { profile_id?: unknown; name?: unknown; launcher?: unknown; launch_target?: unknown };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    const profileId = typeof body.profile_id === "string" ? body.profile_id : "";
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const launcher = body.launcher;
+    const target = typeof body.launch_target === "string" ? body.launch_target : "";
+    if (!/^[a-z0-9][a-z0-9-]{1,47}$/.test(profileId)
+      || !name || name.length > 100
+      || (launcher !== "steam" && launcher !== "heroic")
+      || (launcher === "steam" && !/^\\d{1,12}$/.test(target))
+      || (launcher === "heroic" && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(target))) {
+      return json({ error: "invalid_game_profile" }, 400);
+    }
+    const existing = await env.DB.prepare("SELECT profile_id FROM game_profiles WHERE profile_id = ?")
+      .bind(profileId).first<{ profile_id: string }>();
+    if (existing) return json({ error: "game_profile_exists" }, 409);
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(
+      "INSERT INTO game_profiles (profile_id, name, launcher, launch_target, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)"
+    ).bind(profileId, name, launcher, target, now).run();
+    return json({ profile_id: profileId, name, launcher, launch_target: target, enabled: true }, 201);
+  }
+
   if (request.method === "POST" && path === "/api/control/sessions") {
     const admin = bearer(request);
     if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
       return json({ error: "unauthorized" }, 401);
     }
-    let body: { game_id?: unknown; provider_id?: unknown };
+    let body: { game_profile_id?: unknown; provider_id?: unknown };
     try { body = await request.json() as typeof body; }
     catch { return json({ error: "invalid_json" }, 400); }
-    if (typeof body.game_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(body.game_id)) {
-      return json({ error: "invalid_game_id" }, 400);
+    if (typeof body.game_profile_id !== "string" || !/^[a-z0-9][a-z0-9-]{1,47}$/.test(body.game_profile_id)) {
+      return json({ error: "invalid_game_profile_id" }, 400);
     }
+    const gameProfile = await env.DB.prepare(
+      "SELECT profile_id, name, launcher, launch_target FROM game_profiles WHERE profile_id = ? AND enabled = 1"
+    ).bind(body.game_profile_id).first<{ profile_id: string; name: string; launcher: string; launch_target: string }>();
+    if (!gameProfile) return json({ error: "game_profile_not_found" }, 404);
     if (body.provider_id !== undefined && !validId(body.provider_id)) {
       return json({ error: "invalid_provider_id" }, 400);
     }
@@ -161,18 +201,22 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const instanceName = "nexplay-" + instanceSuffix;
     const command = { type: "create_instance", name: instanceSuffix, session_id: sessionId, session_action: "start" };
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, instance_name, status, command_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'provisioning', ?, ?, ?)")
-        .bind(sessionId, provider.provider_id, body.game_id, instanceName, commandId, now, now),
+      env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, game_profile_id, instance_name, status, command_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?)")
+        .bind(sessionId, provider.provider_id, gameProfile.launch_target, gameProfile.profile_id, instanceName, commandId, now, now),
       env.DB.prepare("INSERT INTO provider_commands (command_id, provider_id, command_json, status, attempts, created_at) VALUES (?, ?, ?, 'queued', 0, ?)")
         .bind(commandId, provider.provider_id, JSON.stringify(command), now)
     ]);
     return json({
       session_id: sessionId,
       provider_id: provider.provider_id,
-      game_id: body.game_id,
+      game_profile_id: gameProfile.profile_id,
+      game_name: gameProfile.name,
+      launcher: gameProfile.launcher,
+      launch_target: gameProfile.launch_target,
       instance_name: instanceName,
       status: "provisioning",
-      note: "The NELRoot instance is being provisioned. Game launch and streaming are not yet part of this orchestrator."
+      launch_status: "not_implemented",
+      note: "The NELRoot instance is being provisioned. This release validates and records the game profile; launching the game and streaming are not yet implemented."
     }, 202);
   }
 
@@ -182,7 +226,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return json({ error: "unauthorized" }, 401);
     }
     const result = await env.DB.prepare(
-      "SELECT session_id, provider_id, game_id, instance_name, status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
+      "SELECT session_id, provider_id, game_id, game_profile_id, instance_name, status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ sessions: result.results || [] });
   }

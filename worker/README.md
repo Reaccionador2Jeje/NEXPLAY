@@ -11,15 +11,52 @@ The migration directory is applied in order. Do not deploy the Worker before app
 
 ## Provider registration
 
-`POST /api/admin/providers` requires `Authorization: Bearer $NEXPLAY_ADMIN_TOKEN` and JSON:
+`POST /api/admin/providers` requires `Authorization: Bearer $NEXPLAY_ADMIN_TOKEN` and JSON `{"label":"community-host-01"}`. Save the returned provider ID and one-time token. Configure them as `NEXPLAY_AGENT_ID` and `NEXPLAY_AGENT_TOKEN` on the provider host.
 
-```json
-{"label":"community-host-01"}
+## Game profile catalog
+
+Game profiles are admin-managed records; clients cannot submit arbitrary launch commands or arguments.
+
+Create a Steam profile (numeric App ID):
+
+```sh
+curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/game-profiles" \
+  -H "Authorization: Bearer $NEXPLAY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"profile_id":"steam-example","name":"Example Steam game","launcher":"steam","launch_target":"570"}'
 ```
 
-Save the returned provider ID and one-time token. Configure them as `NEXPLAY_AGENT_ID` and `NEXPLAY_AGENT_TOKEN` on the provider host.
+For a Heroic profile, use `"launcher":"heroic"` and a validated installed-game slug as `launch_target`. List enabled profiles publicly with `GET /api/game-profiles`.
 
-## Command queue
+Create sessions using a catalog ID, not a free-form game ID:
+
+```sh
+curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/sessions" \
+  -H "Authorization: Bearer $NEXPLAY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"game_profile_id":"steam-example"}'
+```
+
+The session records the selected profile and provisions its NELRoot instance. **The profile is metadata only in this release:** the agent does not launch Steam/Heroic or execute game processes, and no streaming endpoint is created.
+
+## Session orchestration
+
+Create a session and let the orchestrator choose the least-loaded online provider:
+
+```sh
+curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/sessions" \
+  -H "Authorization: Bearer $NEXPLAY_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"game_id":"570"}'
+```
+
+Optionally pin it to a specific online provider with `{"game_id":"570","provider_id":"PROVIDER_ID"}`. The game ID is currently recorded as metadata; this milestone provisions a NELRoot instance but does not launch the game or establish streaming.
+
+Lifecycle: `provisioning` → `ready` → `stopping` → `stopped`. Provisioning failures become `failed`; failed stop operations return the session to `ready`. List sessions with `GET /api/control/sessions`; stop a ready session with `POST /api/control/sessions/{session_id}/stop`. Both require the admin bearer token.
+
+Provider selection requires a heartbeat within 45 seconds and prefers the provider with the fewest active sessions. This is a basic scheduler, not GPU-aware placement: memory, GPU capability, game compatibility, region, bandwidth and provider capacity reservations are not yet considered.
+
+## Provider command queue
 
 Create a command for one provider:
 
@@ -30,16 +67,16 @@ curl -X POST "$NEXPLAY_GATEWAY_URL/api/control/providers/$NEXPLAY_AGENT_ID/comma
   -d '{"command":{"type":"ping"}}'
 ```
 
-Supported command JSON:
+Supported commands:
 
 - `{"type":"ping"}`
 - `{"type":"list_instances"}`
-- `{"type":"create_instance","name":"demo_01"}`
-- `{"type":"delete_instance","name":"demo_01"}`
+- `{"type":"create_instance","name":"demo-01"}` — provider-local suffix.
+- `{"type":"delete_instance","name":"nexplay-demo-01"}` — full NEXPLAY-managed instance name.
 
-Names must begin with an ASCII letter or digit and contain only letters, digits, underscores or hyphens (maximum 63 characters). Unknown fields and command types are rejected. There is intentionally no shell/exec command.
+The NELRoot agent further restricts suffixes to lowercase letters, digits and hyphens. Unknown fields and command types are rejected. There is intentionally no shell/exec command.
 
-The agent polls `GET /api/agents/v1/commands/next?agent_id=PROVIDER_ID` with its provider bearer token. The Worker atomically leases one command for 60 seconds; an expired lease can be retried, up to five attempts. An empty queue returns HTTP 204. The agent reports `succeeded` or `failed` to `POST /api/agents/v1/commands/{command_id}/result`; the provider identity is resolved from the command record and checked against the bearer token.
+The agent polls `GET /api/agents/v1/commands/next?agent_id=PROVIDER_ID` with its provider bearer token. The Worker atomically leases one command for 60 seconds; an expired lease can be retried, up to five attempts. An empty queue returns HTTP 204. The agent reports `succeeded` or `failed` to `POST /api/agents/v1/commands/{command_id}/result`.
 
 ## Endpoints
 
@@ -50,5 +87,10 @@ The agent polls `GET /api/agents/v1/commands/next?agent_id=PROVIDER_ID` with its
 - `POST /api/control/providers/{provider_id}/commands` — enqueue an allowlisted command (admin).
 - `GET /api/agents/v1/commands/next?agent_id=...` — claim next command (provider).
 - `POST /api/agents/v1/commands/{command_id}/result` — submit command result (provider).
+- `GET /api/game-profiles` — list enabled game profiles.
+- `POST /api/control/game-profiles` — register a validated profile (admin).
+- `POST /api/control/sessions` — schedule a session by `game_profile_id` (admin).
+- `GET /api/control/sessions` — list sessions (admin).
+- `POST /api/control/sessions/{session_id}/stop` — stop a session (admin).
 
-Keep the admin token private. Provider tokens are stored as SHA-256 hashes and returned only once. This API is an experimental provider-control plane, not a complete cloud gaming service or a hardened multi-tenant execution boundary.
+Keep the admin token private. Provider tokens are stored as SHA-256 hashes and returned only once. This is an experimental control plane, not a hardened multi-tenant execution boundary.
