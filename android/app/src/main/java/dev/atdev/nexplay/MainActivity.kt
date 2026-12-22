@@ -39,7 +39,7 @@ class MainActivity : Activity() {
         }
         endpoint = EditText(this).apply {
             hint = "https://your-nexplay-worker.workers.dev"
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
         healthButton = Button(this).apply { text = "Check gateway" }
