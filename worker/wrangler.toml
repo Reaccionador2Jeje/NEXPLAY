@@ -1,0 +1,12 @@
+name = "nexplay-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-12-17"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nexplay"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+# Set NEXPLAY_ADMIN_TOKEN with: npx wrangler secret put NEXPLAY_ADMIN_TOKEN

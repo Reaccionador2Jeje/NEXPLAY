@@ -1,0 +1,238 @@
+interface Env {
+  DB: D1Database;
+  NEXPLAY_ADMIN_TOKEN: string;
+}
+
+interface ProviderMetadata {
+  architecture: string;
+  operating_system: string;
+  logical_cpus: number;
+  memory_total_mb: number | null;
+  gpu_detected: boolean;
+  gpu_devices: string[];
+  runtime: string;
+  agent_version: string;
+}
+
+const json = (body: unknown, status = 200) =>
+  Response.json(body, { status, headers: { "cache-control": "no-store" } });
+
+function bearer(request: Request): string | null {
+  const value = request.headers.get("authorization") || "";
+  return value.startsWith("Bearer ") ? value.slice(7) : null;
+}
+
+async function sha256(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(bytes)].map((part) => part.toString(16).padStart(2, "0")).join("");
+}
+
+function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return [...bytes].map((part) => part.toString(16).padStart(2, "0")).join("");
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(value);
+}
+
+async function authenticateProvider(request: Request, env: Env, providerId: string) {
+  const token = bearer(request);
+  if (!token || token.length < 32) return false;
+  const row = await env.DB.prepare(
+    "SELECT token_hash FROM providers WHERE provider_id = ?"
+  ).bind(providerId).first<{ token_hash: string }>();
+  if (!row) return false;
+  return (await sha256(token)) === row.token_hash;
+}
+
+async function handle(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+
+  if (request.method === "GET" && path === "/healthz") {
+    return json({ status: "ok", service: "nexplay-gateway" });
+  }
+
+  if (request.method === "POST" && path === "/api/admin/providers") {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    let body: { label?: unknown };
+    try { body = await request.json() as { label?: unknown }; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    const label = typeof body.label === "string" ? body.label.trim() : "";
+    if (!label || label.length > 80) return json({ error: "label_required_max_80" }, 400);
+
+    const providerId = crypto.randomUUID().replaceAll("-", "");
+    const token = randomToken();
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(
+      "INSERT INTO providers (provider_id, label, token_hash, metadata_json, status, created_at) VALUES (?, ?, ?, '{}', 'offline', ?)"
+    ).bind(providerId, label, await sha256(token), now).run();
+
+    return json({
+      provider_id: providerId,
+      label,
+      token,
+      status: "offline",
+      note: "Save this token now. It cannot be retrieved later."
+    }, 201);
+  }
+
+  if (request.method === "GET" && path === "/api/providers") {
+    const cutoff = Math.floor(Date.now() / 1000) - 45;
+    await env.DB.prepare("UPDATE providers SET status = 'offline' WHERE last_seen_at IS NULL OR last_seen_at < ?").bind(cutoff).run();
+    const result = await env.DB.prepare(
+      "SELECT provider_id, label, metadata_json, status, last_seen_at FROM providers ORDER BY status DESC, last_seen_at DESC"
+    ).all<{ provider_id: string; label: string; metadata_json: string; status: string; last_seen_at: number | null }>();
+    return json({
+      providers: (result.results || []).map((row) => ({
+        provider_id: row.provider_id,
+        label: row.label,
+        status: row.status,
+        last_seen_at: row.last_seen_at,
+        metadata: JSON.parse(row.metadata_json) as ProviderMetadata
+      }))
+    });
+  }
+
+  if (request.method === "POST" && path === "/api/agents/v1/heartbeat") {
+    let body: { agent_id?: unknown; metadata?: ProviderMetadata };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    if (!validId(body.agent_id) || !body.metadata || typeof body.metadata !== "object") {
+      return json({ error: "invalid_heartbeat" }, 400);
+    }
+    if (!await authenticateProvider(request, env, body.agent_id)) {
+      return json({ error: "unauthorized_provider" }, 401);
+    }
+
+    const metadata = body.metadata;
+    if (typeof metadata.architecture !== "string"
+      || typeof metadata.operating_system !== "string"
+      || !Number.isInteger(metadata.logical_cpus)
+      || metadata.logical_cpus < 1 || metadata.logical_cpus > 512
+      || (metadata.memory_total_mb !== null && (!Number.isInteger(metadata.memory_total_mb) || metadata.memory_total_mb < 0 || metadata.memory_total_mb > 4_194_304))
+      || typeof metadata.gpu_detected !== "boolean"
+      || !Array.isArray(metadata.gpu_devices)
+      || metadata.gpu_devices.length > 32
+      || metadata.gpu_devices.some((item) => typeof item !== "string" || item.length > 64)
+      || metadata.runtime !== "nelroot") {
+      return json({ error: "invalid_provider_metadata" }, 400);
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const update = await env.DB.prepare(
+      "UPDATE providers SET metadata_json = ?, status = 'online', last_seen_at = ? WHERE provider_id = ?"
+    ).bind(JSON.stringify(metadata), now, body.agent_id).run();
+    if (!update.meta.changes) return json({ error: "provider_not_found" }, 404);
+    return json({ status: "online", last_seen_at: now });
+  }
+
+  const controlMatch = path.match(/^\/api\/control\/providers\/([A-Za-z0-9_-]{1,80})\/commands$/);
+  if (request.method === "POST" && controlMatch) {
+    const admin = bearer(request);
+    if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    const providerId = controlMatch[1];
+    const provider = await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ?")
+      .bind(providerId).first<{ provider_id: string }>();
+    if (!provider) return json({ error: "provider_not_found" }, 404);
+
+    let body: { command?: unknown };
+    try { body = await request.json() as { command?: unknown }; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    const command = body.command;
+    if (!command || typeof command !== "object" || Array.isArray(command)) {
+      return json({ error: "invalid_command" }, 400);
+    }
+    const input = command as Record<string, unknown>;
+    let normalized: Record<string, string>;
+    if (input.type === "ping" || input.type === "list_instances") {
+      if (Object.keys(input).length !== 1) return json({ error: "invalid_command_fields" }, 400);
+      normalized = { type: input.type };
+    } else if (input.type === "create_instance" || input.type === "delete_instance") {
+      const name = input.name;
+      if (Object.keys(input).length !== 2 || typeof name !== "string"
+        || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(name)) {
+        return json({ error: "invalid_instance_name_or_fields" }, 400);
+      }
+      normalized = { type: input.type, name };
+    } else {
+      return json({ error: "unsupported_command" }, 400);
+    }
+
+    const commandId = crypto.randomUUID().replaceAll("-", "");
+    const now = Math.floor(Date.now() / 1000);
+    await env.DB.prepare(
+      "INSERT INTO provider_commands (command_id, provider_id, command_json, status, attempts, created_at) VALUES (?, ?, ?, 'queued', 0, ?)"
+    ).bind(commandId, providerId, JSON.stringify(normalized), now).run();
+    return json({ command_id: commandId, provider_id: providerId, status: "queued", command: normalized }, 202);
+  }
+
+  if (request.method === "GET" && path === "/api/agents/v1/commands/next") {
+    const providerId = url.searchParams.get("agent_id") || "";
+    if (!validId(providerId) || !await authenticateProvider(request, env, providerId)) {
+      return json({ error: "unauthorized_provider" }, 401);
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const leaseUntil = now + 60;
+    // One atomic UPDATE claims exactly one queued or expired lease. Commands
+    // are bounded to five attempts so abandoned leases cannot loop forever.
+    await env.DB.prepare(
+      "UPDATE provider_commands SET status = 'failed', error = 'lease_attempts_exhausted', completed_at = ? WHERE provider_id = ? AND status = 'leased' AND lease_expires_at <= ? AND attempts >= 5"
+    ).bind(now, providerId, now).run();
+    const claimed = await env.DB.prepare(
+      "UPDATE provider_commands SET status = 'leased', lease_expires_at = ?, attempts = attempts + 1 WHERE command_id = (SELECT command_id FROM provider_commands WHERE provider_id = ? AND attempts < 5 AND (status = 'queued' OR (status = 'leased' AND lease_expires_at <= ?)) ORDER BY created_at ASC LIMIT 1) AND provider_id = ? RETURNING command_id, command_json"
+    ).bind(leaseUntil, providerId, now, providerId)
+      .first<{ command_id: string; command_json: string }>();
+    if (!claimed) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    return json({ command_id: claimed.command_id, command: JSON.parse(claimed.command_json) }, 200);
+  }
+
+  const resultMatch = path.match(/^\/api\/agents\/v1\/commands\/([A-Za-z0-9_-]{1,80})\/result$/);
+  if (request.method === "POST" && resultMatch) {
+    const commandId = resultMatch[1];
+    let body: { status?: unknown; result?: unknown; error?: unknown; agent_id?: unknown };
+    try { body = await request.json() as typeof body; }
+    catch { return json({ error: "invalid_json" }, 400); }
+    // Provider identity is derived from the command row, never trusted from
+    // the result body. Check the bearer against that owning provider.
+    const commandRow = await env.DB.prepare(
+      "SELECT provider_id, status FROM provider_commands WHERE command_id = ?"
+    ).bind(commandId).first<{ provider_id: string; status: string }>();
+    if (!commandRow || !await authenticateProvider(request, env, commandRow.provider_id)) {
+      return json({ error: "unauthorized_provider" }, 401);
+    }
+    if (commandRow.status !== "leased") return json({ error: "command_not_leased" }, 409);
+    if (body.status !== "succeeded" && body.status !== "failed") {
+      return json({ error: "invalid_result_status" }, 400);
+    }
+    const resultJson = body.result === undefined || body.result === null ? null : JSON.stringify(body.result);
+    if (resultJson && resultJson.length > 16_384) return json({ error: "result_too_large" }, 413);
+    const errorText = typeof body.error === "string" ? body.error.slice(0, 1000) : null;
+    if (body.status === "failed" && !errorText) return json({ error: "failure_reason_required" }, 400);
+    const now = Math.floor(Date.now() / 1000);
+    const update = await env.DB.prepare(
+      "UPDATE provider_commands SET status = ?, result_json = ?, error = ?, completed_at = ?, lease_expires_at = NULL WHERE command_id = ? AND provider_id = ? AND status = 'leased'"
+    ).bind(body.status, resultJson, errorText, now, commandId, commandRow.provider_id).run();
+    if (!update.meta.changes) return json({ error: "command_state_changed" }, 409);
+    return json({ command_id: commandId, status: body.status, completed_at: now });
+  }
+
+  return json({ error: "not_found" }, 404);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      return await handle(request, env);
+    } catch (error) {
+      console.error("NEXPLAY gateway error", error);
+      return json({ error: "internal_error" }, 500);
+    }
+  }
+};
