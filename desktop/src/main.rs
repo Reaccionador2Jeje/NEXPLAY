@@ -141,7 +141,7 @@ impl NexplayApp {
     fn card<R>(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
         egui::Frame::group(ui.style())
             .fill(egui::Color32::from_rgb(25, 30, 43))
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(48, 58, 78)))
+            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(48, 58, 78)))
             .corner_radius(egui::CornerRadius::same(12))
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
