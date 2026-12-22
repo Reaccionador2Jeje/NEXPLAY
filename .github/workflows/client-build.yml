@@ -4,6 +4,11 @@ on:
     paths:
       - "android/**"
       - "cli/**"
+<<<<<<< HEAD
+=======
+      - "desktop/**"
+      - "Cargo.toml"
+>>>>>>> feat-dg
       - ".github/workflows/client-build.yml"
   pull_request:
     paths:
@@ -32,6 +37,25 @@ jobs:
         with:
           name: nexplay-android-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
+<<<<<<< HEAD
+=======
+  desktop-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libasound2-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+      - name: Build NEXPLAY Desktop
+        run: cargo build --release -p nexplay-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexplay-desktop-linux-x86_64
+          path: target/release/nexplay-desktop
+>>>>>>> feat-dg
   desktop-cli:
     strategy:
       fail-fast: false

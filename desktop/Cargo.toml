@@ -1,0 +1,15 @@
+[package]
+name = "nexplay-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXPLAY graphical Linux client"
+
+[[bin]]
+name = "nexplay-desktop"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
