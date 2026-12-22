@@ -154,7 +154,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       || !name || name.length > 100
       || (launcher !== "steam" && launcher !== "heroic")
       || (launcher === "steam" && !/^\\d{1,12}$/.test(target))
-      || (launcher === "heroic" && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(target))) {
+      || (launcher === "heroic" && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(target))) {
       return json({ error: "invalid_game_profile" }, 400);
     }
     const existing = await env.DB.prepare("SELECT profile_id FROM game_profiles WHERE profile_id = ?")
@@ -199,7 +199,14 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const commandId = crypto.randomUUID().replaceAll("-", "");
     const instanceSuffix = "session-" + sessionId.slice(0, 16);
     const instanceName = "nexplay-" + instanceSuffix;
-    const command = { type: "create_instance", name: instanceSuffix, session_id: sessionId, session_action: "start" };
+    const command = {
+      type: "create_game_instance",
+      name: instanceSuffix,
+      launcher: gameProfile.launcher,
+      launch_target: gameProfile.launch_target,
+      session_id: sessionId,
+      session_action: "start"
+    };
     await env.DB.batch([
       env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, game_profile_id, instance_name, status, command_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?)")
         .bind(sessionId, provider.provider_id, gameProfile.launch_target, gameProfile.profile_id, instanceName, commandId, now, now),
@@ -215,7 +222,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       launch_target: gameProfile.launch_target,
       instance_name: instanceName,
       status: "provisioning",
-      launch_status: "not_implemented",
+      launch_status: "queued",
       note: "The NELRoot instance is being provisioned. This release validates and records the game profile; launching the game and streaming are not yet implemented."
     }, 202);
   }
@@ -226,7 +233,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return json({ error: "unauthorized" }, 401);
     }
     const result = await env.DB.prepare(
-      "SELECT session_id, provider_id, game_id, game_profile_id, instance_name, status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
+      "SELECT session_id, provider_id, game_id, game_profile_id, instance_name, status, launch_status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ sessions: result.results || [] });
   }
@@ -353,12 +360,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (typeof command.session_id === "string" && (command.session_action === "start" || command.session_action === "stop")) {
       if (command.session_action === "start") {
         await env.DB.prepare(
-          "UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'provisioning'"
-        ).bind(body.status === "succeeded" ? "ready" : "failed", errorText, now, command.session_id, commandId).run();
+          "UPDATE sessions SET status = ?, launch_status = ?, error = ?, updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'provisioning'"
+        ).bind(body.status === "succeeded" ? "ready" : "failed", body.status === "succeeded" ? "process_started" : "failed", errorText, now, command.session_id, commandId).run();
       } else {
         await env.DB.prepare(
-          "UPDATE sessions SET status = ?, error = ?, updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'stopping'"
-        ).bind(body.status === "succeeded" ? "stopped" : "ready", errorText, now, command.session_id, commandId).run();
+          "UPDATE sessions SET status = ?, launch_status = ?, error = ?, updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'stopping'"
+        ).bind(body.status === "succeeded" ? "stopped" : "ready", body.status === "succeeded" ? "stopped" : "process_started", errorText, now, command.session_id, commandId).run();
       }
     }
     return json({ command_id: commandId, status: body.status, completed_at: now });

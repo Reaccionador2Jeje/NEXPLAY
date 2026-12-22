@@ -18,6 +18,7 @@ enum AgentCommand {
     Ping,
     ListInstances,
     CreateInstance { name: String },
+    CreateGameInstance { name: String, launcher: String, launch_target: String },
     DeleteInstance { name: String },
 }
 
@@ -117,6 +118,10 @@ fn execute(command: AgentCommand, provider: &mut nelroot::ProviderRuntime) -> Re
         }
         AgentCommand::CreateInstance { name } => {
             let item = provider.create(&name)?;
+            serde_json::to_value(item).map_err(|error| error.to_string())
+        }
+        AgentCommand::CreateGameInstance { name, launcher, launch_target } => {
+            let item = provider.create_game(&name, &launcher, &launch_target)?;
             serde_json::to_value(item).map_err(|error| error.to_string())
         }
         AgentCommand::DeleteInstance { name } => {
