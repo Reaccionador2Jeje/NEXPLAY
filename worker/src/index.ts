@@ -356,8 +356,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
     // a local node runs the game on the player's own host without streaming.
     const eligible = "p.approved = 1 AND p.revoked = 0 AND p.accepting_sessions = 1 AND p.status = 'online' AND p.last_seen_at >= ? AND (p.runtime_mode = 'local' OR p.stream_ready = 1)" + modeFilter;
     const provider = body.provider_id
-      ? await env.DB.prepare("SELECT provider_id FROM providers p WHERE p.provider_id = ? AND p.approved = 1 AND p.revoked = 0 AND p.status = 'online' AND p.last_seen_at >= ? AND (p.runtime_mode = 'local' OR p.stream_ready = 1)")
-          .bind(body.provider_id, now - 45).first<{ provider_id: string }>()
+      ? await env.DB.prepare("SELECT p.provider_id, p.runtime_mode, p.metadata_json FROM providers p WHERE p.provider_id = ? AND p.approved = 1 AND p.revoked = 0 AND p.status = 'online' AND p.last_seen_at >= ? AND (p.runtime_mode = 'local' OR p.stream_ready = 1)")
+          .bind(body.provider_id, now - 45).first<{ provider_id: string; runtime_mode: string; metadata_json: string }>()
       : await env.DB.prepare(
           "SELECT p.provider_id, p.runtime_mode, p.metadata_json FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE " + eligible + " GROUP BY p.provider_id ORDER BY CASE p.runtime_mode WHEN 'local' THEN 0 ELSE 1 END, COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
         ).bind(now - 45, ...modeBind).first<{ provider_id: string; runtime_mode: string; metadata_json: string }>();

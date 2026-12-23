@@ -89,6 +89,24 @@ Cloudflare Workers is the public API/authentication gateway; D1 holds provider m
 
 Tigris is object storage, not a game host. NEXPLAY still needs GPU-capable Linux machines, supported drivers, adequate network bandwidth and a secure streaming path. NELRoot is open-source runtime software, not a free cloud provider: community providers supply the physical hardware. The current NELRoot service runtime does not yet publish guest networking or pass through gaming GPUs/devices, so this integration is an experimental execution backend rather than a playable cloud-gaming stack. Session orchestration currently provisions and stops NELRoot instances only: it does not yet launch the selected game, reserve GPU capacity, create user isolation, or establish a Sunshine streaming connection.
 
+
+## Runtime modes (ADR-0001)
+
+NEXPLAY schedules sessions across two runtime modes:
+
+- `local` — the game runs directly on the player's own Linux host (no NELRoot
+  guest, no video stream). The host agent is started with
+  `NEXPLAY_RUNTIME_MODE=local` and launches the allowlisted launcher on the host.
+- `remote` — a community/provider host that must report `gpu_passthrough: true`
+  and `stream_ready: true` before the scheduler may assign it a session.
+
+`POST /api/control/sessions` accepts an optional `runtime_mode` of `local`,
+`remote` or `auto` (default). `auto` prefers a `local` node and never returns a
+`remote` node that is not stream-ready. Providers advertise `runtime_mode`,
+`gpu_passthrough` and `stream_ready` in their heartbeat metadata; the control
+plane re-derives these values and the session response includes
+`runtime_mode` and `video_transport_supported`. Apply migration `0007`.
+
 ## Android and desktop clients
 
 The first Android client is a native Kotlin diagnostics app. It connects to an HTTPS NEXPLAY Worker URL and can check `/healthz` and discover public providers through `/api/providers`. It does not request administrator credentials, launch games, or display a game stream yet.
