@@ -3,6 +3,8 @@ interface Env {
   NEXPLAY_ADMIN_TOKEN: string;
 }
 
+type RuntimeMode = "local" | "remote";
+
 interface ProviderMetadata {
   architecture: string;
   operating_system: string;
@@ -11,7 +13,62 @@ interface ProviderMetadata {
   gpu_detected: boolean;
   gpu_devices: string[];
   runtime: string;
+  runtime_mode?: RuntimeMode;
+  gpu_passthrough?: boolean;
+  stream_ready?: boolean;
   agent_version: string;
+}
+
+function normalizeRuntimeMode(value: unknown): RuntimeMode {
+  return value === "local" ? "local" : "remote";
+}
+
+function asBool(value: unknown): boolean {
+  return value === true;
+}
+
+function parseMetadata(raw: string): ProviderMetadata {
+  try {
+    const parsed = JSON.parse(raw) as Partial<ProviderMetadata>;
+    return {
+      architecture: typeof parsed.architecture === "string" ? parsed.architecture : "unknown",
+      operating_system: typeof parsed.operating_system === "string" ? parsed.operating_system : "unknown",
+      logical_cpus: typeof parsed.logical_cpus === "number" ? parsed.logical_cpus : 0,
+      memory_total_mb: typeof parsed.memory_total_mb === "number" ? parsed.memory_total_mb : null,
+      gpu_detected: asBool(parsed.gpu_detected),
+      gpu_devices: Array.isArray(parsed.gpu_devices) ? parsed.gpu_devices.filter((x): x is string => typeof x === "string") : [],
+      runtime: typeof parsed.runtime === "string" ? parsed.runtime : "nelroot",
+      runtime_mode: normalizeRuntimeMode(parsed.runtime_mode),
+      gpu_passthrough: asBool(parsed.gpu_passthrough),
+      stream_ready: asBool(parsed.stream_ready),
+      agent_version: typeof parsed.agent_version === "string" ? parsed.agent_version : "unknown"
+    };
+  } catch {
+    return {
+      architecture: "unknown",
+      operating_system: "unknown",
+      logical_cpus: 0,
+      memory_total_mb: null,
+      gpu_detected: false,
+      gpu_devices: [],
+      runtime: "nelroot",
+      runtime_mode: "remote",
+      gpu_passthrough: false,
+      stream_ready: false,
+      agent_version: "unknown"
+    };
+  }
+}
+
+function isRemoteStreamReady(metadata: ProviderMetadata): boolean {
+  return normalizeRuntimeMode(metadata.runtime_mode) === "remote"
+    && metadata.gpu_passthrough === true
+    && metadata.stream_ready === true;
+}
+
+function videoTransportSupported(mode: RuntimeMode, metadata: ProviderMetadata | null): boolean {
+  if (mode === "local") return true;
+  return metadata !== null && isRemoteStreamReady(metadata);
 }
 
 const json = (body: unknown, status = 200) =>
@@ -150,17 +207,20 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const cutoff = Math.floor(Date.now() / 1000) - 45;
     await env.DB.prepare("UPDATE providers SET status = 'offline' WHERE approved = 1 AND revoked = 0 AND (last_seen_at IS NULL OR last_seen_at < ?)").bind(cutoff).run();
     const result = await env.DB.prepare(
-      "SELECT provider_id, label, region, accepting_sessions, metadata_json, status, last_seen_at FROM providers WHERE approved = 1 AND revoked = 0 ORDER BY status DESC, last_seen_at DESC"
-    ).all<{ provider_id: string; label: string; region: string; accepting_sessions: number; metadata_json: string; status: string; last_seen_at: number | null }>();
+      "SELECT provider_id, label, region, accepting_sessions, metadata_json, runtime_mode, gpu_passthrough, stream_ready, status, last_seen_at FROM providers WHERE approved = 1 AND revoked = 0 ORDER BY status DESC, last_seen_at DESC"
+    ).all<{ provider_id: string; label: string; region: string; accepting_sessions: number; metadata_json: string; runtime_mode: string; gpu_passthrough: number; stream_ready: number; status: string; last_seen_at: number | null }>();
     return json({
       providers: (result.results || []).map((row) => ({
         provider_id: row.provider_id,
         label: row.label,
         region: row.region,
         accepting_sessions: row.accepting_sessions === 1,
+        runtime_mode: normalizeRuntimeMode(row.runtime_mode),
+        gpu_passthrough: row.gpu_passthrough === 1,
+        stream_ready: row.stream_ready === 1,
         status: row.status,
         last_seen_at: row.last_seen_at,
-        metadata: JSON.parse(row.metadata_json) as ProviderMetadata
+        metadata: parseMetadata(row.metadata_json)
       }))
     });
   }
@@ -177,6 +237,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     }
 
     const metadata = body.metadata;
+    const runtimeMode = metadata.runtime_mode;
     if (typeof metadata.architecture !== "string"
       || typeof metadata.operating_system !== "string"
       || !Number.isInteger(metadata.logical_cpus)
@@ -186,14 +247,30 @@ async function handle(request: Request, env: Env): Promise<Response> {
       || !Array.isArray(metadata.gpu_devices)
       || metadata.gpu_devices.length > 32
       || metadata.gpu_devices.some((item) => typeof item !== "string" || item.length > 64)
-      || metadata.runtime !== "nelroot") {
+      || metadata.runtime !== "nelroot"
+      || (runtimeMode !== undefined && runtimeMode !== "local" && runtimeMode !== "remote")
+      || (metadata.gpu_passthrough !== undefined && typeof metadata.gpu_passthrough !== "boolean")
+      || (metadata.stream_ready !== undefined && typeof metadata.stream_ready !== "boolean")) {
       return json({ error: "invalid_provider_metadata" }, 400);
     }
 
+    const normalizedMode = normalizeRuntimeMode(runtimeMode);
+    // A remote node is never stream-ready until GPU passthrough and the
+    // streaming transport are verified; the control plane enforces this even
+    // if an agent claims otherwise.
+    const gpuPassthrough = normalizedMode === "local" ? false : asBool(metadata.gpu_passthrough);
+    const streamReady = normalizedMode === "local" ? true : gpuPassthrough && asBool(metadata.stream_ready);
+    const stored: ProviderMetadata = {
+      ...metadata,
+      runtime_mode: normalizedMode,
+      gpu_passthrough: gpuPassthrough,
+      stream_ready: streamReady,
+    };
+
     const now = Math.floor(Date.now() / 1000);
     const update = await env.DB.prepare(
-      "UPDATE providers SET metadata_json = ?, status = 'online', last_seen_at = ? WHERE provider_id = ? AND approved = 1 AND revoked = 0"
-    ).bind(JSON.stringify(metadata), now, body.agent_id).run();
+      "UPDATE providers SET metadata_json = ?, status = 'online', last_seen_at = ?, runtime_mode = ?, gpu_passthrough = ?, stream_ready = ? WHERE provider_id = ? AND approved = 1 AND revoked = 0"
+    ).bind(JSON.stringify(stored), now, normalizedMode, gpuPassthrough ? 1 : 0, streamReady ? 1 : 0, body.agent_id).run();
     if (!update.meta.changes) return json({ error: "provider_not_found" }, 404);
     return json({ status: "online", last_seen_at: now });
   }
@@ -254,11 +331,15 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (!env.NEXPLAY_ADMIN_TOKEN || !admin || admin !== env.NEXPLAY_ADMIN_TOKEN) {
       return json({ error: "unauthorized" }, 401);
     }
-    let body: { game_profile_id?: unknown; provider_id?: unknown };
+    let body: { game_profile_id?: unknown; provider_id?: unknown; runtime_mode?: unknown };
     try { body = await request.json() as typeof body; }
     catch { return json({ error: "invalid_json" }, 400); }
     if (typeof body.game_profile_id !== "string" || !/^[a-z0-9][a-z0-9-]{1,47}$/.test(body.game_profile_id)) {
       return json({ error: "invalid_game_profile_id" }, 400);
+    }
+    const requestedMode = body.runtime_mode === undefined ? "auto" : body.runtime_mode;
+    if (requestedMode !== "local" && requestedMode !== "remote" && requestedMode !== "auto") {
+      return json({ error: "invalid_runtime_mode" }, 400);
     }
     const gameProfile = await env.DB.prepare(
       "SELECT profile_id, name, launcher, launch_target FROM game_profiles WHERE profile_id = ? AND enabled = 1"
@@ -269,13 +350,22 @@ async function handle(request: Request, env: Env): Promise<Response> {
     }
 
     const now = Math.floor(Date.now() / 1000);
+    const modeFilter = requestedMode === "auto" ? "" : " AND p.runtime_mode = ?";
+    const modeBind = requestedMode === "auto" ? [] : [requestedMode];
+    // Only a remote node that is verified stream-ready may receive a session;
+    // a local node runs the game on the player's own host without streaming.
+    const eligible = "p.approved = 1 AND p.revoked = 0 AND p.accepting_sessions = 1 AND p.status = 'online' AND p.last_seen_at >= ? AND (p.runtime_mode = 'local' OR p.stream_ready = 1)" + modeFilter;
     const provider = body.provider_id
-      ? await env.DB.prepare("SELECT provider_id FROM providers WHERE provider_id = ? AND approved = 1 AND revoked = 0 AND status = 'online' AND last_seen_at >= ?")
+      ? await env.DB.prepare("SELECT provider_id FROM providers p WHERE p.provider_id = ? AND p.approved = 1 AND p.revoked = 0 AND p.status = 'online' AND p.last_seen_at >= ? AND (p.runtime_mode = 'local' OR p.stream_ready = 1)")
           .bind(body.provider_id, now - 45).first<{ provider_id: string }>()
       : await env.DB.prepare(
-          "SELECT p.provider_id FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE p.approved = 1 AND p.revoked = 0 AND p.accepting_sessions = 1 AND p.status = 'online' AND p.last_seen_at >= ? GROUP BY p.provider_id ORDER BY COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
-        ).bind(now - 45).first<{ provider_id: string }>();
+          "SELECT p.provider_id, p.runtime_mode, p.metadata_json FROM providers p LEFT JOIN sessions s ON s.provider_id = p.provider_id AND s.status IN ('provisioning', 'ready', 'stopping') WHERE " + eligible + " GROUP BY p.provider_id ORDER BY CASE p.runtime_mode WHEN 'local' THEN 0 ELSE 1 END, COUNT(s.session_id) ASC, p.last_seen_at DESC LIMIT 1"
+        ).bind(now - 45, ...modeBind).first<{ provider_id: string; runtime_mode: string; metadata_json: string }>();
     if (!provider) return json({ error: "no_online_provider" }, 503);
+    const sessionMode: RuntimeMode = normalizeRuntimeMode(provider.runtime_mode);
+    if (sessionMode === "remote" && !isRemoteStreamReady(parseMetadata(provider.metadata_json))) {
+      return json({ error: "provider_not_stream_ready" }, 409);
+    }
 
     const sessionId = crypto.randomUUID().replaceAll("-", "");
     const commandId = crypto.randomUUID().replaceAll("-", "");
@@ -290,14 +380,19 @@ async function handle(request: Request, env: Env): Promise<Response> {
       session_action: "start"
     };
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, game_profile_id, instance_name, status, command_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?)")
-        .bind(sessionId, provider.provider_id, gameProfile.launch_target, gameProfile.profile_id, instanceName, commandId, now, now),
+      env.DB.prepare("INSERT INTO sessions (session_id, provider_id, game_id, game_profile_id, instance_name, status, command_id, runtime_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?, ?)")
+        .bind(sessionId, provider.provider_id, gameProfile.launch_target, gameProfile.profile_id, instanceName, commandId, sessionMode, now, now),
       env.DB.prepare("INSERT INTO provider_commands (command_id, provider_id, command_json, status, attempts, created_at) VALUES (?, ?, ?, 'queued', 0, ?)")
         .bind(commandId, provider.provider_id, JSON.stringify(command), now)
     ]);
+    const note = sessionMode === "local"
+      ? "The game is being launched on the player's own host. No video streaming is required."
+      : "The NELRoot instance is being provisioned on a stream-ready provider.";
     return json({
       session_id: sessionId,
       provider_id: provider.provider_id,
+      runtime_mode: sessionMode,
+      video_transport_supported: videoTransportSupported(sessionMode, parseMetadata(provider.metadata_json)),
       game_profile_id: gameProfile.profile_id,
       game_name: gameProfile.name,
       launcher: gameProfile.launcher,
@@ -305,7 +400,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       instance_name: instanceName,
       status: "provisioning",
       launch_status: "queued",
-      note: "The NELRoot instance is being provisioned. This release validates and records the game profile; launching the game and streaming are not yet implemented."
+      note
     }, 202);
   }
 
@@ -315,7 +410,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return json({ error: "unauthorized" }, 401);
     }
     const result = await env.DB.prepare(
-      "SELECT session_id, provider_id, game_id, game_profile_id, instance_name, status, launch_status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
+      "SELECT session_id, provider_id, runtime_mode, game_id, game_profile_id, instance_name, status, launch_status, command_id, created_at, updated_at, error FROM sessions ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ sessions: result.results || [] });
   }
